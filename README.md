@@ -212,3 +212,21 @@ Please review both licenses before use.
 > repository end-to-end (including PromptHMR) inherits PromptHMR's
 > **Non-Commercial Scientific Research Only** restriction. Commercial use
 > requires obtaining appropriate permission from the PromptHMR authors.
+
+## PartyMimic 原生动作
+
+唯一入口 `./video2robot.sh`：
+
+```bash
+./video2robot.sh <视频>                          # 生成 → 项目/partymimic/<名>/<名>.npz 与 <名>_padded/，并用 PartyMimic 加载器校验
+./video2robot.sh preview <npz|项目|视频>          # MuJoCo 播放（暂停/调速/逐帧/进度条）
+./video2robot.sh crop <目标>                      # GUI 剪辑：I/O 设起止帧，S 保存
+./video2robot.sh crop <目标> --start 100 --end 600   # 无界面裁剪（或 --start-time/--end-time，秒）
+./video2robot.sh verify <目标>                    # 仅校验
+./video2robot.sh --format supermimic <视频>       # 旧版 SuperMimic 输出
+```
+
+- 格式同 PartyMimic `MotionLib` 的 NPZ（50 Hz，pelvis 为第 0 刚体）；`robot_motion.pkl` 不被修改。
+- 异常首帧检测复用 PartyMimic `pm prepare`（`--trim auto|N|0`）；校验始终使用当前 `$PARTYMIMIC_ROOT`。
+- 裁剪写入 `<名>_crop/` 与 `<名>_crop_padded/`，同步切片全部逐帧字段并重算速度，不覆盖原始动作。
+- 测试（gmr 环境）：`python -m unittest discover -s tests`
