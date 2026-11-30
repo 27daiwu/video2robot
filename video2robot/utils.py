@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -75,6 +76,28 @@ def ensure_project_dir(
     return path
 
 
+def _subprocess_env() -> dict[str, str]:
+    """Return an environment compatible with HTTP clients used by PromptHMR.
+
+    Some desktop proxy tools export the legacy ``socks://`` scheme. Python's
+    HTTP clients (including httpx2, used by huggingface_hub here) require the
+    explicit ``socks5://`` scheme and otherwise fail before making a request.
+    """
+    env = os.environ.copy()
+    for name in (
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    ):
+        value = env.get(name)
+        if value and value.lower().startswith("socks://"):
+            env[name] = "socks5://" + value[len("socks://") :]
+    return env
+
+
 def run_in_conda(env_name: str, argv: list[str], cwd: Path, *, raise_on_error: bool = True):
     """Run a command inside a conda environment.
 
@@ -86,7 +109,7 @@ def run_in_conda(env_name: str, argv: list[str], cwd: Path, *, raise_on_error: b
     """
     cmd = ["conda", "run", "--no-capture-output", "-n", env_name, *argv]
     try:
-        result = subprocess.run(cmd, cwd=str(cwd))
+        result = subprocess.run(cmd, cwd=str(cwd), env=_subprocess_env())
     except KeyboardInterrupt:
         if raise_on_error:
             raise RuntimeError("Interrupted by user.") from None
