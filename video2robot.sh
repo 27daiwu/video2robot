@@ -21,7 +21,7 @@ generate 选项:
   --overwrite           覆盖已有 PartyMimic 输出（不会强制重跑已有的 PromptHMR/GMR 结果）
   --no-padded           不生成 1 s 首尾保持的 padded 训练片段
   --no-verify           生成/剪辑后不调用 PartyMimic 原生加载器校验（默认校验 NPZ 与 padded）
-  --trim N|auto|0       剔除开头异常帧：auto（默认）= 复用 PartyMimic pm prepare 的检测；0 = 不剔除
+  --trim N|auto|0       剔除开头异常帧：auto（默认）= 内置异常首帧检测；0 = 不剔除
   --format supermimic   旧版输出（SuperMimic NPZ + 50 Hz CSV），默认 partymimic
 
 输出（默认，位于 项目目录/partymimic/）:
@@ -45,7 +45,8 @@ else
 fi
 
 DATA_ROOT="$(realpath -m -- "${VIDEO2ROBOT_DATA_ROOT:-$HOME/motion_datasets/video}")"
-PARTYMIMIC_ROOT="${PARTYMIMIC_ROOT:-/home/unitree/workwpace/zjy_ws/PartyMimic}"
+# PartyMimic checkout: $PARTYMIMIC_ROOT, else the sibling directory of this repository.
+PARTYMIMIC_ROOT="${PARTYMIMIC_ROOT:-$(realpath -m -- "$REPO/../PartyMimic")}"
 PARTYMIMIC_PYTHON="$PARTYMIMIC_ROOT/.venv/bin/python"
 
 # 允许直接从普通终端执行，无需事先手动 conda activate gmr。
@@ -246,13 +247,15 @@ cmd_generate() {
   NPZ_OUTPUT="$PROJECT/$NAME.npz"      # 仅 supermimic 旧格式
   CSV_OUTPUT="$PROJECT/$NAME.csv"
 
-  local SUPERMIMIC_ROOT="/home/unitree/workwpace/zjy_ws/unitree_rl_mjlab/extensions/supermimic"
+  # Legacy SuperMimic output only: point SUPERMIMIC_ROOT at your own SuperMimic checkout.
+  local SUPERMIMIC_ROOT="${SUPERMIMIC_ROOT:-}"
   local SUPERMIMIC_PYTHON="$SUPERMIMIC_ROOT/.venv/bin/python"
   local SUPERMIMIC_CONVERTER="$SUPERMIMIC_ROOT/scripts/data/gmr_pkl_to_npz.py"
 
   local OUTPUT
   if [[ "$FORMAT" == "supermimic" ]]; then
     CURRENT_STEP="SuperMimic 环境检查"
+    [[ -n "$SUPERMIMIC_ROOT" ]] || { echo "错误：--format supermimic 需要设置 SUPERMIMIC_ROOT 指向你的 SuperMimic checkout。" >&2; exit 2; }
     [[ -x "$SUPERMIMIC_PYTHON" ]] || { echo "错误：SuperMimic Python 不存在或不可执行：$SUPERMIMIC_PYTHON" >&2; exit 1; }
     [[ -f "$SUPERMIMIC_CONVERTER" ]] || { echo "错误：SuperMimic 转换脚本不存在：$SUPERMIMIC_CONVERTER" >&2; exit 1; }
     if [[ "$OVERWRITE" -eq 0 ]]; then

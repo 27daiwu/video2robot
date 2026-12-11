@@ -78,7 +78,7 @@ REQUIRED_KEYS = ("fps", "joint_names", "body_names", *POS_KEYS, *VEL_KEYS)
 
 PM_ROOT_ENV = "PARTYMIMIC_ROOT"
 MODEL_ENV = "PARTYMIMIC_G1_XML"
-DEFAULT_PM_ROOT = Path("/home/unitree/workwpace/zjy_ws/PartyMimic")
+DEFAULT_PM_ROOT = Path(__file__).resolve().parents[2].parent / "PartyMimic"   # sibling of this repository
 
 
 # --------------------------------------------------------------------------- paths
@@ -146,24 +146,39 @@ def verify_native(dirs, robot: str = "g1mj", log=print) -> bool | None:
     return True
 
 
+# A leading frame is a tracker-init glitch when ANY of these is exceeded by the motion from that frame to the next.
+# Thresholds are identical to the former ``pmpipe.prepare.detect_leading_glitch`` (removed from PartyMimic in 2a6aa21).
+GLITCH = dict(joint_vel_rad_s=30.0, root_ang_vel_rad_s=20.0, root_lin_vel_m_s=6.0)
+
+
+def detect_leading_glitch(d: dict, max_trim: int = 3) -> tuple[int, list[dict]]:
+    """Number of leading source frames to drop (tracker-init glitch) + per-frame evidence."""
+    fps = float(d["fps"])
+    jv = np.abs(np.diff(np.asarray(d["dof_pos"], np.float64), axis=0)).max(-1) * fps
+    lv = np.linalg.norm(np.diff(np.asarray(d["root_pos"], np.float64), axis=0), axis=-1) * fps
+    q = np.asarray(d["root_rot"], np.float64)  # xyzw
+    av = 2 * np.arccos(np.abs(np.sum(q[1:] * q[:-1], -1)).clip(0, 1)) * fps
+    ev, n = [], 0
+    for k in range(min(max_trim, len(jv))):
+        row = dict(frame=k, joint_vel=float(jv[k]), root_lin_vel=float(lv[k]), root_ang_vel=float(av[k]))
+        bad = jv[k] > GLITCH["joint_vel_rad_s"] or av[k] > GLITCH["root_ang_vel_rad_s"] or lv[k] > GLITCH["root_lin_vel_m_s"]
+        row["glitch"] = bool(bad)
+        ev.append(row)
+        if bad and n == k:
+            n = k + 1
+        else:
+            break
+    return n, ev
+
+
 def leading_glitch_trim(pkl: str | os.PathLike, log=print) -> tuple[int, list]:
-    """Number of leading tracker-init glitch frames, from PartyMimic's own ``pm prepare`` detector
-    (``pmpipe.prepare.detect_leading_glitch`` is called, not re-implemented).  (0, []) when PartyMimic is unavailable."""
-    py = partymimic_python()
-    if not py.exists():
-        log(f"警告：找不到 PartyMimic Python（{py}），无法检测异常首帧（--trim auto 视为 0）。")
-        return 0, []
-    code = ("import json,sys\n"
-            "from pmpipe.prepare import detect_leading_glitch, _load_pkl\n"
-            "n, ev = detect_leading_glitch(_load_pkl(sys.argv[1]))\n"
-            "print(json.dumps([n, ev]))\n")
-    root = partymimic_root()
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONHOME",)}
-    env.update(PYTHONPATH=f"{root / 'pipeline'}:{root / 'src'}", PYTHONDONTWRITEBYTECODE="1")
-    r = subprocess.run([str(py), "-c", code, str(pkl)], capture_output=True, text=True, env=env)
-    if r.returncode:
-        raise RuntimeError(f"PartyMimic 异常首帧检测失败：{r.stderr.strip()[-400:]}")
-    n, ev = json.loads(r.stdout.strip().splitlines()[-1])
+    """Number of leading tracker-init glitch frames of a GMR PKL, using the detector above (self-contained)."""
+    with open(pkl, "rb") as f:
+        d = pickle.load(f)
+    miss = {"fps", "root_pos", "root_rot", "dof_pos"} - set(d)
+    if miss:
+        raise RuntimeError(f"{pkl}: PKL 缺少字段 {sorted(miss)}")
+    n, ev = detect_leading_glitch(d)
     return int(n), ev
 
 

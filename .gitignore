@@ -48,14 +48,12 @@ ENV/
 *.pth
 *.ckpt
 
-# Data folder (keep only mp4)
-data/**/*.pkl
-data/**/*.npz
-data/**/*.glb
-data/**/*.mcs
-data/**/*.smpl
-data/**/*.json
-data/**/spec_calib/
+# Data folder: per-video project directories are LOCAL working data (they contain your own
+# recordings and PromptHMR/GMR intermediates). Only the shipped examples are tracked.
+data/*
+!data/.gitkeep
+!data/video_00[1-4]/
+!data/video_00[1-4]/original.mp4
 
 # Logs
 logs/

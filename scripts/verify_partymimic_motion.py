@@ -10,7 +10,8 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(os.environ.get("PARTYMIMIC_ROOT", "/home/unitree/workwpace/zjy_ws/PartyMimic")).expanduser().resolve()
+_DEFAULT_ROOT = Path(__file__).resolve().parents[1].parent / "PartyMimic"   # sibling of this repository
+ROOT = Path(os.environ.get("PARTYMIMIC_ROOT") or _DEFAULT_ROOT).expanduser().resolve()
 if "archive" in ROOT.name.lower():
     sys.exit(f"错误：PARTYMIMIC_ROOT 指向归档目录（{ROOT}），请使用当前 PartyMimic 工程。")
 sys.path.insert(0, str(ROOT / "src"))

@@ -69,7 +69,7 @@ def main() -> int:
     c.add_argument("--no-padded", action="store_true", help="不生成 1 s 首尾保持的 padded 训练片段")
     c.add_argument("--no-ground-align", action="store_true", help="不做根部 Z 地面对齐")
     c.add_argument("--overwrite", action="store_true")
-    c.add_argument("--trim", default="auto", help="剔除开头 N 帧；auto = PartyMimic pm prepare 的异常首帧检测；0 = 不剔除")
+    c.add_argument("--trim", default="auto", help="剔除开头 N 帧；auto = 内置异常首帧检测（与 PartyMimic 原检测器同阈值）；0 = 不剔除")
     c.add_argument("--no-verify", action="store_true", help="不调用 PartyMimic 原生加载器校验")
     c.add_argument("--model-xml", default=None)
     c.set_defaults(func=cmd_convert)

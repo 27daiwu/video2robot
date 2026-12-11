@@ -155,9 +155,8 @@ class ConvertCropTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("归档", r.stderr + r.stdout)
 
-    @unittest.skipUnless(PM_ROOT.joinpath(".venv/bin/python").exists(), "PartyMimic venv missing")
     def test_leading_glitch_trimmed_with_pm_detector(self):
-        """A tracker-init glitch frame is dropped by PartyMimic's own detector (pmpipe.prepare), recorded, PKL untouched."""
+        """A tracker-init glitch frame is dropped by the built-in detector, recorded, PKL untouched."""
         src = pm.load_pkl(self.pkl)
         src["dof_pos"] = src["dof_pos"].copy()
         src["dof_pos"][0, 3] += 2.0  # 2 rad in 1/30 s = 60 rad/s > 30 rad/s threshold

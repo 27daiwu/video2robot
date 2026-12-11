@@ -1,13 +1,24 @@
+<div align="right">
+
+**English** | [中文](README_CN.md)
+
+</div>
+
 # video2robot
 
-End-to-end pipeline: Video (or Prompt) → Human Pose Extraction → Robot Motion Conversion
+**Turn a monocular human video into robot motion — and into a ready-to-train [PartyMimic](https://github.com/27daiwu/PartyMimic) motion clip.**
+
+This repository is an engineering wrapper around two excellent open-source projects: [PromptHMR](https://github.com/yufu-wang/PromptHMR) recovers 3D human pose from video, and [GMR](https://github.com/YanjieZe/GMR) retargets it onto a robot. On top of them this repo adds one shell entry point that turns an MP4 into a PartyMimic-native 50 Hz motion clip, an interactive MuJoCo player/cropper, and a validator that loads the result with PartyMimic's own motion loader. It is a fork of [AIM-Intelligence/video2robot](https://github.com/AIM-Intelligence/video2robot); the PartyMimic integration, the player and the cropper are ours.
+
+```
+Video ──▶ PromptHMR ──▶ SMPL-X ──▶ GMR ──▶ robot motion ──▶ PartyMimic NPZ
+```
 
 ## Demo
 
 <p align="center">
 <video src="https://github.com/user-attachments/assets/a0f1bfb1-7e06-4672-8f6a-320ab60b0bfe" width="800" controls></video>
 </p>
-<p align="center"><b>Demo Video</b></p>
 
 <table>
 <tr>
@@ -17,216 +28,300 @@ End-to-end pipeline: Video (or Prompt) → Human Pose Extraction → Robot Motio
 </td>
 <td align="center" width="50%">
 <video src="https://github.com/user-attachments/assets/94e6d12d-afae-4300-8c5c-c244ad208bdb" width="400" controls></video>
-<br><b>Dance Motion</b>
+<br><b>Dance motion</b>
 </td>
 </tr>
 </table>
 
-## Pipeline
+## 1. Introduction
 
-```
-[Prompt] → Veo → [Video] → PromptHMR → [SMPL-X] → GMR → [Robot Motion]
-```
+| Step | Model / tool | Output |
+|---|---|---|
+| Video (or prompt → video) | optional: Google Veo / OpenAI Sora | `.mp4` |
+| Human pose recovery | PromptHMR | SMPL-X parameters per track |
+| Motion retargeting | GMR (IK) | robot joint trajectory, 30 fps |
+| Format conversion | this repo | PartyMimic-native NPZ, 50 Hz |
 
-## Project Structure
+Both halves of the chain are separate conda environments (`gmr`, `phmr`) and the entry script activates whichever it needs, so you never switch manually.
+
+## 2. Project structure
 
 ```
 video2robot/
-├── video2robot/            # Main package
-│   ├── config.py           # Configuration management
-│   ├── pipeline.py         # (Optional) Python API pipeline
-│   ├── cli.py              # Console entrypoint for installation
-│   ├── video/              # Video generation/processing
-│   │   └── veo_client.py   # Google Veo API
-│   ├── pose/               # Pose extraction (PromptHMR wrapper)
-│   │   └── extractor.py
-│   └── robot/              # Robot conversion (GMR wrapper)
-│       └── retargeter.py
-│
-├── scripts/                # CLI scripts
-│   ├── run_pipeline.py     # Full pipeline
-│   ├── generate_video.py   # Veo video generation
-│   ├── extract_pose.py     # Pose extraction
-│   └── convert_to_robot.py # Robot conversion
-│   └── visualize.py        # Result visualization
-│
-├── configs/                # Configuration files
-├── data/                   # Data (gitignored)
-│
-└── third_party/            # External dependencies (submodules)
-    ├── PromptHMR/          # Pose extraction model
-    └── GMR/                # Motion retargeting
+├── video2robot.sh          # the entry point: generate / preview / crop / verify
+├── video2robot/            # package: config, pipeline, video generation, pose, robot
+│   ├── pose/extractor.py       # PromptHMR wrapper
+│   ├── robot/retargeter.py     # GMR wrapper
+│   └── robot/partymimic_motion.py  # PKL -> PartyMimic NPZ, crop, validation
+├── scripts/                # CLI scripts (run_pipeline, generate_video, extract_pose,
+│                           #  convert_to_robot, visualize, partymimic_player, verify_*)
+├── configs/default.yaml    # Veo / pose / retargeting defaults
+├── data/                   # example projects (large artifacts are git-ignored)
+├── web/                    # FastAPI + viser Web UI
+└── third_party/
+    ├── PromptHMR/          # submodule — pose extraction (non-commercial license)
+    └── GMR/                # submodule — motion retargeting (MIT)
 ```
 
-## Installation
-
-This project requires **two conda environments**: `gmr` and `phmr`.
+## 3. Installation
 
 ```bash
-# Clone repo (with submodules)
-git clone --recursive https://github.com/AIM-Intelligence/video2robot.git
+git clone --recursive https://github.com/27daiwu/video2robot.git
 cd video2robot
-
-# Or initialize submodules after cloning
+# if you cloned without --recursive:
 git submodule update --init --recursive
 ```
 
-### 1. GMR Environment (Robot Retargeting)
+The two submodules are pinned to commits of **our forks** ([`taeyoun811/GMR`](https://github.com/taeyoun811/GMR),
+[`taeyoun811/PromptHMR`](https://github.com/taeyoun811/PromptHMR)); both carry small customizations this pipeline
+relies on (GMR: the `smplx_to_g1` IK config and `utils/smpl.py`; PromptHMR: the `install_blackwell.sh` installer and
+its pipeline/visualisation scripts). They are pinned, not floating: check them with `git submodule status`.
+
+### 3.1 GMR environment (retargeting)
 
 ```bash
-conda create -n gmr python=3.10 -y
-conda activate gmr
+conda create -n gmr python=3.10 -y && conda activate gmr
 pip install -e .
 ```
 
-For details, see [GMR README](third_party/GMR/README.md).
+Full details, including the robot assets: [GMR README](third_party/GMR/README.md).
 
-### 2. PromptHMR Environment (Pose Extraction)
+### 3.2 PromptHMR environment (pose extraction)
 
-**For Blackwell GPU (sm_120) users:**
 ```bash
-conda create -n phmr python=3.11 -y
-conda activate phmr
-cd third_party/PromptHMR
-bash scripts/install_blackwell.sh
+# Blackwell (sm_120)
+conda create -n phmr python=3.11 -y && conda activate phmr
+cd third_party/PromptHMR && bash scripts/install_blackwell.sh
+
+# Other GPUs (Ampere, Hopper, ...)
+conda create -n phmr python=3.10 -y && conda activate phmr
+cd third_party/PromptHMR && pip install -e .
 ```
 
-**For other GPUs (Ampere, Hopper, etc.):**
-```bash
-conda create -n phmr python=3.10 -y
-conda activate phmr
-cd third_party/PromptHMR
-pip install -e .
-```
+Model weights are fetched following the [PromptHMR README](third_party/PromptHMR/README.md); SMPL-X body models are licensed separately by their authors and are not distributed here.
 
-For details, see [PromptHMR README](third_party/PromptHMR/README.md).
+If you named the pose environment differently, pass its name through: `--phmr-env <env>` (`run_pipeline.py`) or the constant used by `video2robot.sh`.
 
-## Usage
-
-> **Note**: Scripts automatically switch to the appropriate conda environment (`gmr` or `phmr`) as needed. Just ensure both environments are installed - no need to manually activate them.
+### 3.3 API keys (only for prompt → video)
 
 ```bash
-# Full pipeline (action → robot motion) - BASE_PROMPT auto-applied
-python scripts/run_pipeline.py --action "Action sequence:
-The subject walks forward with four steps."
-
-# Use Sora
-python scripts/run_pipeline.py --action "..." --provider sora
-
-# Start from existing video (video.mp4 → robot motion)
-python scripts/run_pipeline.py --video /path/to/video.mp4
-
-# Resume from existing project
-python scripts/run_pipeline.py --project data/video_001
-
-# Run individual steps
-python scripts/generate_video.py --action "Action sequence: The subject walks forward."
-python scripts/extract_pose.py --project data/video_001
-python scripts/convert_to_robot.py --project data/video_001
-
-# Visualization (auto env switching)
-python scripts/visualize.py --project data/video_001
-python scripts/visualize.py --project data/video_001 --pose
-python scripts/visualize.py --project data/video_001 --robot
-```
-
-## Web UI
-
-```bash
-# Run server (from video2robot root)
-uvicorn web.app:app --host 0.0.0.0 --port 8000
-
-# Access in browser
-# http://localhost:8000
-```
-
-Features:
-- Prompt input → Video generation → Pose extraction → Robot conversion automatic pipeline
-- Video upload support
-- Veo/Sora model selection
-- 3D visualization (viser)
-- Video-3D synchronized playback
-
-## Environment Setup
-
-```bash
-# Create .env file
 cp .env.example .env
-
-# Set API key
-echo "GOOGLE_API_KEY=your-api-key" >> .env
+echo "GOOGLE_API_KEY=..." >> .env     # Veo
+echo "OPENAI_API_KEY=..." >> .env     # Sora
 ```
 
-## Supported Robots
+Not needed if you always start from an existing MP4.
 
-| Robot | ID | DOF |
-|-------|-----|-----|
+### 3.4 Paths
+
+`video2robot.sh` reads two environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | where project directories live, one per video |
+| `PARTYMIMIC_ROOT` | the `PartyMimic` directory next to this repository | path to a PartyMimic checkout; only the optional native-loader validation (`verify`, and the check after `generate`/`crop`) uses it. Override it if your checkout lives elsewhere; validation is skipped with a warning if it is not runnable. |
+| `SUPERMIMIC_ROOT` | — | only for the legacy `--format supermimic` output: a SuperMimic checkout. Nothing else uses it. |
+
+The default data root is the same directory PartyMimic uses as its dataset root, so a clip produced here is immediately addressable there by dance name.
+
+## 4. Quick start
+
+Make sure a video file exists, then run a single command from the repository root:
+
+```bash
+./video2robot.sh input.mp4
+```
+
+Output (default):
+
+```
+<data root>/input/partymimic/input/input.npz                       50 Hz motion clip
+<data root>/input/partymimic/input_padded/input_padded.npz         1 s hold + clip + 1 s hold
+<data root>/input/robot_motion.pkl                                 raw GMR output, never modified
+```
+
+Options:
+
+| Flag | Effect |
+|---|---|
+| `--trim N\|auto\|0` | Drop leading tracker-init glitch frames; `auto` (default) runs the built-in detector (30 rad/s joint, 20 rad/s root rotation, 6 m/s root translation, at most 3 frames), `N` drops exactly N frames, `0` disables it |
+| `--no-padded` | Do not write the padded training clip |
+| `--no-verify` | Do not validate with PartyMimic's native loader afterwards |
+| `--overwrite` | Overwrite existing PartyMimic output (never re-runs finished PromptHMR/GMR results) |
+| `--format supermimic` | Legacy SuperMimic output (NPZ + 50 Hz CSV); needs an external SuperMimic checkout, whose paths are constants at the top of `video2robot.sh` |
+
+Progress is reported step by step, and the run aborts with a clear message if PromptHMR or GMR did not actually produce a valid `robot_motion.pkl`.
+
+## 5. Advanced usage
+
+### 5.1 Preview the motion
+
+```bash
+./video2robot.sh preview input                  # by project name
+./video2robot.sh preview <name>.npz             # by file
+./video2robot.sh preview data/video_001         # by project directory
+```
+
+A MuJoCo window with playback/pause, speed control, frame stepping, a timeline scrubber and start/end frame display. Needs a display (`DISPLAY` / `WAYLAND_DISPLAY`).
+
+### 5.2 Crop — GUI
+
+```bash
+./video2robot.sh crop input
+```
+
+Press `I` / `O` to set the in/out frames, `S` to save. The save writes both `<name>_crop/` and `<name>_crop_padded/`, slices every per-frame field on the same frame grid, recomputes velocities, never overwrites the original clip, and validates the result with PartyMimic's native loader.
+
+### 5.3 Crop — headless
+
+```bash
+./video2robot.sh crop input --start 100 --end 600          # frames, end inclusive
+./video2robot.sh crop input --start-time 8 --end-time 12    # seconds
+```
+
+No GUI required; useful over SSH and in scripts. If the target already exists, the GUI appends `_2`, `_3`, …
+
+### 5.4 Verify a clip
+
+```bash
+./video2robot.sh verify input
+```
+
+Loads the clip (and its padded twin, if present) with PartyMimic's `MotionLib.from_dir` and reports what PartyMimic itself would see: clip length and duration, root height range, peak joint speed, whether every field PartyMimic reads is finite, and whether its training goal query succeeds. Read-only: nothing in the PartyMimic checkout is modified.
+
+### 5.5 Format conversion and individual steps
+
+The full pipeline is a thin wrapper over the individual scripts, which you can also run one at a time:
+
+```bash
+python scripts/run_pipeline.py --video /path/to/video.mp4        # video -> robot motion
+python scripts/run_pipeline.py --project data/video_001          # resume an existing project
+python scripts/run_pipeline.py --action "A person walks forward four steps."
+python scripts/run_pipeline.py --action "..." -m sora            # veo | sora | sora-pro
+
+python scripts/generate_video.py --action "..."                  # prompt -> video only
+python scripts/extract_pose.py   --project data/video_001        # pose only
+python scripts/convert_to_robot.py --project data/video_001       # retargeting only
+python scripts/visualize.py --project data/video_001 [--pose|--robot]
+```
+
+`run_pipeline.py` also takes `--robot`, `--robot-track`, `--static-camera`, `--skip-veo/--skip-pose/--skip-robot`, `--force`, `--gmr-env` and `--phmr-env`. Use `VIDEO2ROBOT_DATA_ROOT` to place projects elsewhere.
+
+The PartyMimic converters can also be driven directly (they are what `video2robot.sh` calls):
+
+```bash
+python scripts/partymimic_motion.py convert --input robot_motion.pkl --out-dir <dir> --name <name> [--trim auto|N|0] [--no-padded] [--no-ground-align]
+python scripts/partymimic_motion.py crop    --input <name>.npz --start 100 --end 600 [--output <path>]
+python scripts/partymimic_motion.py info    --input <name>.npz
+```
+
+### 5.6 Web UI
+
+```bash
+uvicorn web.app:app --host 0.0.0.0 --port 8000
+# open http://localhost:8000
+```
+
+Prompt input → video generation → pose extraction → retargeting as a single guided flow, with video upload, Veo/Sora selection, 3D visualization (viser) and synchronised video/3D playback.
+
+## 6. Supported robots and output formats
+
+`--robot` selects the target robot; the list is GMR's:
+
+| Robot | ID | DoF |
+|---|---|---|
 | Unitree G1 | `unitree_g1` | 29 |
+| Unitree G1 with hands | `unitree_g1_with_hands` | 29 + hands |
 | Unitree H1 | `unitree_h1` | 19 |
+| Unitree H1-2 | `unitree_h1_2` | 27 |
 | Booster T1 | `booster_t1` | 23 |
+| Booster T1 29-DoF | `booster_t1_29dof` | 29 |
+| Booster K1 | `booster_k1` | — |
+| Stanford Toddy | `stanford_toddy` | — |
+| Fourier N1 | `fourier_n1` | — |
+| EngineAI PM01 | `engineai_pm01` | — |
+| Kuavo S45 | `kuavo_s45` | — |
+| HighTorque HI | `hightorque_hi` | — |
+| Galaxea R1 Pro | `galaxea_r1pro` | — |
 
-See [GMR README](third_party/GMR/README.md) for full list
+Only **Unitree G1 (29 DoF)** has a verified end-to-end PartyMimic path today; other robots produce `robot_motion.pkl` only.
 
-## Output Format
+**`robot_motion.pkl`** — the raw GMR output, one dict:
 
 ```python
-# robot_motion.pkl
 {
     "fps": 30.0,
     "robot_type": "unitree_g1",
     "num_frames": 240,
     "root_pos": np.ndarray,    # (N, 3)
-    "root_rot": np.ndarray,    # (N, 4) quaternion xyzw
+    "root_rot": np.ndarray,    # (N, 4), quaternion xyzw
     "dof_pos": np.ndarray,     # (N, DOF)
 }
 ```
 
+**PartyMimic native NPZ** — what PartyMimic's `MotionLib` reads, 50 Hz, float32, pelvis as body 0:
 
-## TODO
-
-- [ ] **`lastFrame` (Start/End Frame Interpolation)** - Veo 3.1 only
-  - Start image + End image → Generate video smoothly connecting the two
-  - Useful for "Pose A → Pose B" robot motion videos
-
-- [ ] **`referenceImages` (Reference Images)** - Veo 3.1 only
-  - Up to 3 reference images to maintain character/style
-  - Generate videos with specific character performing actions
-
-## Acknowledgements
-
-This project builds upon the following excellent open source projects:
-
-- [PromptHMR](https://github.com/yufu-wang/PromptHMR): 3D human mesh recovery from video
-- [GMR](https://github.com/YanjieZe/GMR): general motion retargeting framework
-
-## License
-
-This project depends on third-party libraries with their own licenses:
-
-- **[GMR](third_party/GMR/LICENSE)**: MIT License
-- **[PromptHMR](third_party/PromptHMR/LICENSE)**: Non-Commercial Scientific Research Use Only
-
-Please review both licenses before use.
-
-> The core video2robot code is MIT-licensed, but using this
-> repository end-to-end (including PromptHMR) inherits PromptHMR's
-> **Non-Commercial Scientific Research Only** restriction. Commercial use
-> requires obtaining appropriate permission from the PromptHMR authors.
-
-## PartyMimic 原生动作
-
-唯一入口 `./video2robot.sh`：
-
-```bash
-./video2robot.sh <视频>                          # 生成 → 项目/partymimic/<名>/<名>.npz 与 <名>_padded/，并用 PartyMimic 加载器校验
-./video2robot.sh preview <npz|项目|视频>          # MuJoCo 播放（暂停/调速/逐帧/进度条）
-./video2robot.sh crop <目标>                      # GUI 剪辑：I/O 设起止帧，S 保存
-./video2robot.sh crop <目标> --start 100 --end 600   # 无界面裁剪（或 --start-time/--end-time，秒）
-./video2robot.sh verify <目标>                    # 仅校验
-./video2robot.sh --format supermimic <视频>       # 旧版 SuperMimic 输出
+```python
+{
+    "fps": np.array([50.0]),
+    "joint_names": np.ndarray,   # (J,) robot joint order (G1: SDK order)
+    "body_names": np.ndarray,    # (B,) body names, index 0 = pelvis
+    "joint_pos":       (T, J),
+    "joint_vel":       (T, J),
+    "body_pos_w":      (T, B, 3),
+    "body_quat_w":     (T, B, 4),   # wxyz
+    "body_lin_vel_w":  (T, B, 3),
+    "body_ang_vel_w":  (T, B, 3),
+}
 ```
 
-- 格式同 PartyMimic `MotionLib` 的 NPZ（50 Hz，pelvis 为第 0 刚体）；`robot_motion.pkl` 不被修改。
-- 异常首帧检测复用 PartyMimic `pm prepare`（`--trim auto|N|0`）；校验始终使用当前 `$PARTYMIMIC_ROOT`。
-- 裁剪写入 `<名>_crop/` 与 `<名>_crop_padded/`，同步切片全部逐帧字段并重算速度，不覆盖原始动作。
-- 测试（gmr 环境）：`python -m unittest discover -s tests`
+The padded clip is the same clip with 50 held frames (1 s) at each end, hold velocities zeroed and the interior bit-identical — the layout PartyMimic's trainer expects.
+
+## 7. Integration with PartyMimic
+
+The point of the native format is that the output needs no conversion on the other side.
+
+```bash
+# 1) video -> motion (this repo)
+./video2robot.sh input.mp4
+
+# 2) train, verify and package (PartyMimic repo)
+cd ../PartyMimic
+./partymimic.sh run input            # dance name = project directory name
+```
+
+PartyMimic's dataset root defaults to the same `$HOME/motion_datasets/video`, so nothing has to be moved. If you keep the two roots apart, link the project directory in:
+
+```bash
+ln -s <VIDEO2ROBOT_DATA_ROOT>/input ~/motion_datasets/video/mydance    # directory name = dance name
+```
+
+PartyMimic picks the cropped variant over the raw one when both exist (`--use raw` overrides), reuses your padded clip when it is consistent, and refuses anything that is not 50 Hz. To keep a shortened version as its own model, crop here and train it under a distinct name:
+
+```bash
+./video2robot.sh crop input --start-time 8 --end-time 12
+cd ../PartyMimic && ./partymimic.sh run input --use crop --name input_intro
+```
+
+Full pipeline, packaging, deployment and troubleshooting: [PartyMimic README](https://github.com/27daiwu/PartyMimic).
+
+## 8. Acknowledgements
+
+This project would not exist without the work it wraps:
+
+- **[AIM-Intelligence/video2robot](https://github.com/AIM-Intelligence/video2robot)** — the upstream project this repository is forked from: the PromptHMR/GMR pipeline, configuration, Web UI and CLI layout are theirs.
+- **[PromptHMR](https://github.com/yufu-wang/PromptHMR)** (Meshcapade) — 3D human mesh recovery from video, used as a submodule.
+- **[GMR](https://github.com/YanjieZe/GMR)** (Yanjie Ze et al.) — the general motion retargeting framework (robot assets and IK configs come from it).
+- **[PartyMimic](https://github.com/27daiwu/PartyMimic)** — the native motion format, the loader used for validation, and the downstream training/deployment toolchain.
+- MuJoCo for the player and the kinematic conversion; SMPL-X body models are provided by their authors under their own terms.
+
+## 9. License
+
+| Scope | Terms |
+|---|---|
+| Core `video2robot` code (this repository, including the PartyMimic integration) | MIT — see [LICENSE](LICENSE) |
+| [GMR](third_party/GMR/LICENSE) | MIT |
+| [PromptHMR](third_party/PromptHMR/LICENSE) | **Non-Commercial Scientific Research Use Only** |
+| SMPL-X body models | their authors' own license; not distributed here |
+
+> Using this repository end to end means using PromptHMR, so the **Non-Commercial Scientific Research Use Only** restriction applies to the whole chain even though the core code is MIT. Commercial use requires permission from the PromptHMR authors (and from the SMPL-X rights holders for the body models).
