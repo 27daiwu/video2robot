@@ -120,6 +120,7 @@ Not needed if you always start from an existing MP4.
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | where project directories live, one per video |
 | `PARTYMIMIC_ROOT` | the `PartyMimic` directory next to this repository | path to a PartyMimic checkout; only the optional native-loader validation (`verify`, and the check after `generate`/`crop`) uses it. Override it if your checkout lives elsewhere; validation is skipped with a warning if it is not runnable. |
+| `PARTYMIMIC_G1_XML` | the 30-body G1 MJCF inside the PartyMimic environment | override the MuJoCo model used for forward kinematics (only needed if the automatic lookup fails) |
 | `SUPERMIMIC_ROOT` | — | only for the legacy `--format supermimic` output: a SuperMimic checkout. Nothing else uses it. |
 
 The default data root is the same directory PartyMimic uses as its dataset root, so a clip produced here is immediately addressable there by dance name.

@@ -120,6 +120,7 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | 项目目录所在位置，一个视频一个目录 |
 | `PARTYMIMIC_ROOT` | 与本仓库同级的 `PartyMimic` 目录 | PartyMimic 仓库路径；只有可选的原生加载器校验（`verify`，以及 `generate`/`crop` 之后的检查）会用到它。checkout 在别处时覆盖它；不可用时校验会跳过并给出警告。 |
+| `PARTYMIMIC_G1_XML` | PartyMimic 环境内的 30 刚体 G1 MJCF | 覆盖前向运动学使用的 MuJoCo 模型（仅在自动查找失败时需要） |
 | `SUPERMIMIC_ROOT` | — | 仅旧版 `--format supermimic` 输出需要，指向一个 SuperMimic checkout；其它流程不用。 |
 
 默认数据根目录与 PartyMimic 的数据集根目录相同，因此这里产出的动作片段可以直接用舞蹈名在 PartyMimic 中使用。
