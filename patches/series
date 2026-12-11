@@ -1,0 +1,8 @@
+# video2robot 子模块补丁清单
+#
+# 格式：<子模块相对路径> <TAB> <patches/ 下的补丁文件>
+# 补丁以官方上游 commit 为基线，由 install.sh 按子模块当前 HEAD 幂等应用。
+# 顺序重要：同一子模块内按从上到下的顺序应用。
+
+third_party/GMR	0001-GMR-video2robot-customizations.patch
+third_party/PromptHMR	0001-PromptHMR-video2robot-customizations.patch

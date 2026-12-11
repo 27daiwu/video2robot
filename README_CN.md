@@ -66,43 +66,83 @@ video2robot/
 ## 3. 环境安装
 
 ```bash
-git clone --recursive https://github.com/27daiwu/video2robot.git
+git clone https://github.com/27daiwu/video2robot.git
 cd video2robot
-# 如果克隆时没有带 --recursive：
-git submodule update --init --recursive
+./install.sh
 ```
 
-两个子模块固定在我们自己的 fork（[`taeyoun811/GMR`](https://github.com/taeyoun811/GMR)、
-[`taeyoun811/PromptHMR`](https://github.com/taeyoun811/PromptHMR)）的特定 commit 上，这两个 fork 带有本流水线依赖的
-小改动（GMR：`smplx_to_g1` 的 IK 配置与 `utils/smpl.py`；PromptHMR：`install_blackwell.sh` 安装脚本及其
-pipeline / 可视化脚本）。它们是固定版本而非跟随上游，可用 `git submodule status` 查看。
-
-### 3.1 GMR 环境（重定向）
+一个脚本完成其余步骤：初始化子模块、应用补丁、安装 Conda 环境、只补下缺失的模型权重，最后做一次
+环境自检。脚本可重复执行，`git pull` 之后随时再跑一遍即可：
 
 ```bash
+./install.sh --check                       # 只体检，不改文件；有问题时退出码非 0
+./install.sh --model-cache ~/models/data   # 复用已有模型，不会重复下载
+./install.sh --skip-models --skip-deps     # 只处理代码与子模块
+```
+
+然后转换视频：
+
+```bash
+./video2robot.sh /path/to/video.mp4
+```
+
+### 3.1 子模块：官方上游 + 补丁
+
+两个子模块都指向**官方上游仓库**，各自锁定一个 commit：
+
+| 子模块 | 上游仓库 | 锁定 commit |
+|---|---|---|
+| GMR（重定向） | [YanjieZe/GMR](https://github.com/YanjieZe/GMR) | `62ecdff` |
+| PromptHMR（姿态提取） | [yufu-wang/PromptHMR](https://github.com/yufu-wang/PromptHMR) | `b1147ba` |
+
+本流水线依赖的少量改动放在 `patches/`，由 `install.sh` 自动应用（每个子模块一个补丁，清单见
+`patches/series`）：
+
+- `patches/0001-GMR-video2robot-customizations.patch`：`smplx_to_g1` 的 IK 权重，以及
+  `utils/smpl.py` 中 betas / expression 的批次化加载。
+- `patches/0001-PromptHMR-video2robot-customizations.patch`：DROID-SLAM 扩展的编译参数与新版
+  torch 的 API 修正，以及 pipeline / 可视化脚本与 Blackwell 安装脚本。
+
+补丁打在子模块工作区而不是提交里，所以 `git status` 会把两个子模块显示为 modified——这是该方案的正常
+表现。`./install.sh --check` 会告诉你每个补丁是否已应用，重复应用是空操作。
+
+### 3.2 Conda 环境
+
+`install.sh` 使用 `gmr` 与 `phmr` 两个环境；已存在的 `phmr_pt2.6` 或 `phmr` 会被自动选用，也可用
+`--gmr-env` / `--phmr-env` 指定（或在运行 `video2robot.sh` 前导出 `PHMR_ENV`）。
+
+想手动搭建：
+
+```bash
+# GMR（重定向）
 conda create -n gmr python=3.10 -y && conda activate gmr
-pip install -e .
-```
+cd third_party/GMR && pip install -e .
 
-含机器人资产的完整说明：[GMR README](third_party/GMR/README.md)。
-
-### 3.2 PromptHMR 环境（姿态提取）
-
-```bash
-# Blackwell（sm_120）
+# PromptHMR（姿态提取）—— Blackwell（sm_120）：
 conda create -n phmr python=3.11 -y && conda activate phmr
 cd third_party/PromptHMR && bash scripts/install_blackwell.sh
-
-# 其它 GPU（Ampere、Hopper 等）
+# 其它 GPU（Ampere、Hopper 等）：
 conda create -n phmr python=3.10 -y && conda activate phmr
-cd third_party/PromptHMR && pip install -e .
+cd third_party/PromptHMR && bash scripts/install.sh --pt_version=2.6
 ```
 
-模型权重按 [PromptHMR README](third_party/PromptHMR/README.md) 获取；SMPL-X 人体模型由原作者单独授权，本仓库不分发。
+含机器人资产的完整说明：[GMR README](third_party/GMR/README.md)、
+[PromptHMR README](third_party/PromptHMR/README.md)。
 
-如果姿态环境起了别的名字，把它传给脚本即可：`--phmr-env <环境名>`（`run_pipeline.py`），或修改 `video2robot.sh` 中对应常量。
+### 3.3 模型权重
 
-### 3.3 API Key（只在 prompt 生成视频时需要）
+权重**不纳入 Git**，位于 `third_party/PromptHMR/data/`（11 GB 以上），`install.sh` 只下载缺失的部分。
+已有副本时把它指向该 `data/` 目录即可——命中的文件以硬链接复用，不重复下载、不额外占空间：
+
+```bash
+./install.sh --model-cache /另一个/PromptHMR/data
+```
+
+SMPL-X / SMPL 人体模型需在 MPI 官网注册后下载，无法自动获取：可执行
+`cd third_party/PromptHMR && bash scripts/fetch_smplx.sh`，或把 `SMPLX_MODELS_ROOT` 指向含
+`SMPLX_NEUTRAL.npz` 的目录，由 `install.sh` 软链到 `third_party/GMR/assets/body_models/smplx`。
+
+### 3.4 API Key（只在 prompt 生成视频时需要）
 
 ```bash
 cp .env.example .env
@@ -112,9 +152,9 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 
 始终从已有 MP4 开始时不需要。
 
-### 3.4 路径
+### 3.5 路径
 
-`video2robot.sh` 读取两个环境变量：
+`video2robot.sh` 读取以下环境变量：
 
 | 环境变量 | 默认值 | 含义 |
 |---|---|---|

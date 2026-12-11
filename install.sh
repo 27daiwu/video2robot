@@ -1,0 +1,554 @@
+#!/usr/bin/env bash
+# =============================================================================
+# video2robot 一键安装 / 环境自检
+#
+#   ./install.sh                 完整安装（可重复执行，已完成的步骤自动跳过）
+#   ./install.sh --check          只做环境自检，不修改任何文件
+#
+# 设计要点：
+#   * 子模块固定为「官方上游仓库 + patches/ 补丁」，不使用 Fork。
+#   * 每个步骤都先探测现状，已具备的一律跳过：不重复下载模型、不重装可用环境。
+#   * 模型权重不进 Git；已有模型可通过 --model-cache 复用（硬链接，不占额外空间）。
+# =============================================================================
+set -Eeuo pipefail
+
+CURRENT_STEP="初始化"
+trap 'status=$?; echo "错误：${CURRENT_STEP}失败（退出码 ${status}）。" >&2; exit "$status"' ERR
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd -- "$SCRIPT_DIR"
+
+RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; BLUE=$'\033[36m'; DIM=$'\033[2m'; RESET=$'\033[0m'
+if [[ ! -t 1 ]]; then RED=""; GREEN=""; YELLOW=""; BLUE=""; DIM=""; RESET=""; fi
+
+step() { printf '\n%s==> %s%s\n' "$BLUE" "$*" "$RESET"; }
+ok()   { printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$*"; }
+skip() { printf '  %s·%s %s\n' "$DIM" "$RESET" "$*"; }
+warn() { printf '  %s!%s %s\n' "$YELLOW" "$RESET" "$*" >&2; }
+die()  { printf '  %s✗%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+用法：./install.sh [选项]
+
+选项：
+  --check                 只做环境自检并输出报告，不修改任何文件
+  --skip-deps             跳过 Conda 环境 / Python 依赖安装
+  --skip-models           跳过模型检查与下载（自己已有模型时用）
+  --model-cache <DIR>     已有模型所在目录（镜像 PromptHMR/data 结构），缺失的模型
+                          会从该目录硬链接过来，避免重复下载；也可用环境变量
+                          VIDEO2ROBOT_MODEL_CACHE 指定
+  --phmr-env <名称>       PromptHMR 的 Conda 环境名（默认自动探测 phmr_pt2.6 / phmr）
+  --gmr-env <名称>        GMR 的 Conda 环境名（默认 gmr）
+  --pt-version <2.4|2.6>  提示中使用的 PromptHMR PyTorch 版本（默认 2.6）
+  --skip-nested           跳过 PromptHMR 的嵌套子模块（chumpy / pytorch3d，
+                          只有其可视化渲染会用到）
+  --no-conda              不创建 Conda 环境，仅在已激活的环境里装依赖
+  -h, --help              显示本帮助
+
+示例：
+  ./install.sh                                  # 新机器：初始化子模块、打补丁、装依赖、下模型
+  ./install.sh --model-cache ~/models/data      # 复用已有模型，不重复下载
+  ./install.sh --check                          # 只体检，合适放进 CI / 排查环境
+EOF
+}
+
+# ---------------------------------------------------------------- 参数解析
+CHECK_ONLY=0
+DO_DEPS=1
+DO_MODELS=1
+USE_CONDA=1
+DO_NESTED=1
+MODEL_CACHE="${VIDEO2ROBOT_MODEL_CACHE:-}"
+PHMR_ENV=""
+GMR_ENV="gmr"
+PT_VERSION="2.6"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --check)       CHECK_ONLY=1; shift ;;
+    --skip-deps)   DO_DEPS=0; shift ;;
+    --skip-models) DO_MODELS=0; shift ;;
+    --skip-nested) DO_NESTED=0; shift ;;
+    --no-conda)    USE_CONDA=0; shift ;;
+    --model-cache) MODEL_CACHE="${2:?--model-cache 需要目录参数}"; shift 2 ;;
+    --model-cache=*) MODEL_CACHE="${1#*=}"; shift ;;
+    --phmr-env)    PHMR_ENV="${2:?--phmr-env 需要环境名}"; shift 2 ;;
+    --phmr-env=*)  PHMR_ENV="${1#*=}"; shift ;;
+    --gmr-env)     GMR_ENV="${2:?--gmr-env 需要环境名}"; shift 2 ;;
+    --gmr-env=*)   GMR_ENV="${1#*=}"; shift ;;
+    --pt-version)  PT_VERSION="${2:?--pt-version 需要版本号}"; shift 2 ;;
+    --pt-version=*) PT_VERSION="${1#*=}"; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *) die "未知参数：$1（用 --help 查看用法）" ;;
+  esac
+done
+
+PATCH_DIR="$SCRIPT_DIR/patches"
+PROMPTHMR_DIR="$SCRIPT_DIR/third_party/PromptHMR"
+GMR_DIR="$SCRIPT_DIR/third_party/GMR"
+
+ISSUES=()       # 自检发现的问题（致命）
+NOTES=()        # 提示信息（非致命）
+issue() { ISSUES+=("$*"); }
+note()  { NOTES+=("$*"); }
+
+# ---------------------------------------------------------------- Conda 辅助
+CONDA_BIN=""
+detect_conda() {
+  if command -v conda >/dev/null 2>&1; then
+    CONDA_BIN="$(command -v conda)"
+    return 0
+  fi
+  local c
+  for c in "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/miniforge3" "$HOME/mambaforge"; do
+    if [[ -x "$c/bin/conda" ]]; then CONDA_BIN="$c/bin/conda"; return 0; fi
+  done
+  return 1
+}
+
+env_exists() {  # $1 = 环境名
+  [[ -n "$CONDA_BIN" ]] || return 1
+  local prefix
+  prefix="$("$CONDA_BIN" info --base 2>/dev/null)/envs/$1"
+  [[ -d "$prefix" ]]
+}
+
+env_python() {  # $1 = 环境名 -> 该环境的 python 路径
+  printf '%s/envs/%s/bin/python' "$("$CONDA_BIN" info --base)" "$1"
+}
+
+# 在指定环境里执行命令（不依赖 conda activate，避免 set -u 与钩子脚本冲突）
+run_in_env() {  # $1 = 环境名, 其余 = 命令
+  local env_name="$1"; shift
+  local py; py="$(env_python "$env_name")"
+  [[ -x "$py" ]] || return 127
+  env -u PYTHONPATH -u PYTHONHOME "$py" "$@"
+}
+
+# 在指定环境的某个目录里执行命令（子模块内的包需以子模块为 cwd 才能导入）
+run_in_env_at() {  # $1 = 环境名, $2 = 工作目录, 其余 = 命令
+  local env_name="$1" workdir="$2"; shift 2
+  local py; py="$(env_python "$env_name" 2>/dev/null || echo '')"
+  [[ -x "$py" ]] || return 127
+  ( cd -- "$workdir" && env -u PYTHONPATH -u PYTHONHOME "$py" "$@" )
+}
+
+# ---------------------------------------------------------------- 1. 预检
+step "1/6 预检"
+command -v git >/dev/null 2>&1 || die "未找到 git"
+ok "git $(git --version | awk '{print $3}')"
+
+[[ -f "$SCRIPT_DIR/video2robot.sh" ]] || die "当前目录不像 video2robot 仓库根目录：$SCRIPT_DIR"
+
+if detect_conda; then ok "conda：$CONDA_BIN"; else
+  if [[ "$DO_DEPS" -eq 1 && "$USE_CONDA" -eq 1 ]]; then
+    die "未找到 conda；如已手动建好环境，可加 --no-conda 跳过环境创建"
+  fi
+  warn "未找到 conda（--no-conda 模式继续）"
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  ok "GPU：$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
+else
+  warn "未检测到 nvidia-smi：PromptHMR 需要 CUDA GPU，后续步骤可能失败"
+fi
+
+command -v ffmpeg >/dev/null 2>&1 \
+  && ok "ffmpeg 可用" \
+  || { warn "未找到 ffmpeg：非 MP4 输入无法转码（MP4 输入不受影响）"; note "安装 ffmpeg 以支持非 MP4 输入"; }
+
+# ---------------------------------------------------------------- 2. 子模块
+step "2/6 子模块（官方上游 + 补丁）"
+
+if [[ "$CHECK_ONLY" -eq 0 ]]; then
+  # 老 clone 里 .gitmodules 曾指向 Fork：先同步 URL，再更新。
+  # 注意：这里不用 --recursive —— PromptHMR 的嵌套子模块声明就在本仓库的补丁里，
+  # 必须先打补丁才能递归初始化。
+  git submodule sync >/dev/null
+  git submodule update --init
+fi
+
+check_submodule() {  # $1 = 相对路径, $2 = 期望 commit
+  local rel="$1" want="$2" have
+  [[ -d "$rel" && -e "$rel/.git" ]] || { issue "子模块缺失：$rel（运行 ./install.sh 初始化）"; return 1; }
+  have="$(git -C "$rel" rev-parse HEAD 2>/dev/null || echo '')"
+  if [[ -n "$want" && "$have" != "$want" ]]; then
+    issue "子模块 $rel 处于 $have，应为 $want"
+    note "在 $rel 中执行 git checkout --detach $want 回到锁定版本"
+    return 1
+  fi
+  local url; url="$(git -C "$rel" remote get-url origin 2>/dev/null || echo '')"
+  case "$url" in
+    *taeyoun811/*) issue "子模块 $rel 仍指向 Fork：$url"; note "运行 git submodule sync --recursive 切换到官方源" ;;
+    "")            issue "子模块 $rel 没有 origin 远端" ;;
+    *)             ok "$rel @ ${have:0:8} ← $url" ;;
+  esac
+  return 0
+}
+
+submodule_ok() {
+  local rel="$1" want
+  # 以索引为准（反映即将提交/已提交的锁定版本），退化时读 HEAD
+  want="$(git ls-files -s -- "$rel" 2>/dev/null | awk '{print $2}' | head -1)"
+  [[ -z "$want" ]] && want="$(git ls-tree HEAD "$rel" 2>/dev/null | awk '$2=="commit"{print $3}')"
+  check_submodule "$rel" "$want"
+}
+
+submodule_ok third_party/GMR || true
+submodule_ok third_party/PromptHMR || true
+
+# ---------------------------------------------------------------- 3. 补丁
+step "3/6 补丁应用"
+
+[[ -f "$PATCH_DIR/series" ]] || die "缺少补丁清单：$PATCH_DIR/series"
+
+apply_one_patch() {  # $1 = 子模块相对路径, $2 = 补丁文件（相对 patches/）
+  local rel="$1" patch="$PATCH_DIR/$2"
+  [[ -f "$patch" ]] || { issue "补丁文件缺失：$patch"; return 1; }
+
+  if git -C "$rel" apply --check --reverse --whitespace=nowarn "$patch" >/dev/null 2>&1; then
+    ok "$rel ← $2（已应用）"
+    return 0
+  fi
+  if git -C "$rel" apply --check --whitespace=nowarn "$patch" >/dev/null 2>&1; then
+    if [[ "$CHECK_ONLY" -eq 1 ]]; then
+      issue "$rel 未应用补丁：$2"
+      return 1
+    fi
+    git -C "$rel" apply --whitespace=nowarn "$patch"
+    ok "$rel ← $2（已应用）"
+    return 0
+  fi
+  issue "$rel 无法应用补丁 $2（上游文件已变化，或应用的是旧版补丁）"
+  note "重置该子模块后重试（不会删模型，模型在 .gitignore 内）：git -C $rel checkout -- . && git -C $rel clean -fd && ./install.sh"
+  return 1
+}
+
+while IFS=$'\t' read -r rel patch; do
+  [[ -z "${rel:-}" || "$rel" == \#* ]] && continue
+  [[ -d "$rel" ]] || { issue "补丁目标子模块缺失：$rel"; continue; }
+  apply_one_patch "$rel" "$patch" || true
+done < "$PATCH_DIR/series"
+
+# PromptHMR 的嵌套子模块（chumpy / pytorch3d）只被其可视化渲染用到。
+# 它们的声明来自上面刚应用的 .gitmodules，因此必须排在补丁之后。
+if [[ -d "$PROMPTHMR_DIR/.git" || -e "$PROMPTHMR_DIR/.git" ]]; then
+  if git -C "$PROMPTHMR_DIR" submodule status 2>/dev/null | grep -q '^[-+]'; then
+    if [[ "$CHECK_ONLY" -eq 1 ]]; then
+      note "PromptHMR 嵌套子模块未初始化（仅可视化渲染需要）：git -C third_party/PromptHMR submodule update --init"
+    elif [[ "$DO_NESTED" -eq 1 ]]; then
+      CURRENT_STEP="PromptHMR 嵌套子模块"
+      if git -C "$PROMPTHMR_DIR" submodule update --init --depth 1 >/dev/null 2>&1; then
+        ok "PromptHMR 嵌套子模块已初始化"
+      else
+        warn "嵌套子模块初始化失败（不影响姿态提取与重定向）"
+        note "需要可视化时手动执行：git -C third_party/PromptHMR submodule update --init"
+      fi
+    else
+      skip "已按要求跳过 PromptHMR 嵌套子模块"
+    fi
+  else
+    ok "PromptHMR 嵌套子模块就绪"
+  fi
+fi
+
+# ---------------------------------------------------------------- 4. 依赖
+step "4/6 Python 依赖"
+
+# 环境名探测：显式参数 > 已存在的 phmr_pt2.6 > phmr
+if [[ -z "$PHMR_ENV" ]]; then
+  if [[ -n "$CONDA_BIN" ]] && env_exists phmr_pt2.6; then PHMR_ENV="phmr_pt2.6"
+  else PHMR_ENV="phmr"; fi
+fi
+ok "PromptHMR 环境：$PHMR_ENV"
+ok "GMR 环境：$GMR_ENV"
+
+import_ok() {  # $1 = 环境名, $2 = 工作目录（可为空）, 其余 = 模块
+  local env_name="$1" workdir="${2:-$SCRIPT_DIR}"; shift 2
+  run_in_env_at "$env_name" "$workdir" - "$@" <<'PY' >/dev/null 2>&1
+import importlib, sys
+for m in sys.argv[1:]:
+    importlib.import_module(m)
+PY
+}
+
+ensure_env() {  # $1 = 环境名
+  local env_name="$1"
+  [[ "$USE_CONDA" -eq 1 && -n "$CONDA_BIN" ]] || return 0
+  env_exists "$env_name" && return 0
+  [[ "$CHECK_ONLY" -eq 1 ]] && { issue "Conda 环境不存在：$env_name"; return 1; }
+  step "创建 Conda 环境 $env_name (python=3.11)"
+  "$CONDA_BIN" create -y -n "$env_name" python=3.11 >/dev/null || die "创建环境 $env_name 失败"
+  ok "已创建 $env_name"
+}
+
+# ---- GMR
+if env_exists "$GMR_ENV"; then
+  if import_ok "$GMR_ENV" "$GMR_DIR" general_motion_retargeting; then
+    ok "GMR 已安装（general_motion_retargeting 可导入）"
+  elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+    issue "$GMR_ENV 环境里无法导入 general_motion_retargeting"
+  elif [[ "$DO_DEPS" -eq 1 ]]; then
+    CURRENT_STEP="安装 GMR 依赖"
+    run_in_env "$GMR_ENV" -m pip install -e "$GMR_DIR" >/dev/null \
+      && ok "GMR 依赖已安装" || issue "GMR 依赖安装失败（手工执行：conda run -n $GMR_ENV pip install -e third_party/GMR）"
+  fi
+elif [[ "$DO_DEPS" -eq 1 ]]; then
+  ensure_env "$GMR_ENV" || true
+  if env_exists "$GMR_ENV"; then
+    CURRENT_STEP="安装 GMR 依赖"
+    run_in_env "$GMR_ENV" -m pip install -e "$GMR_DIR" >/dev/null \
+      && ok "GMR 依赖已安装" || issue "GMR 依赖安装失败"
+  fi
+else
+  issue "GMR 环境不存在：$GMR_ENV"
+fi
+
+# ---- PromptHMR
+if env_exists "$PHMR_ENV"; then
+  if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr; then
+    ok "PromptHMR 已安装（torch + prompt_hmr 可导入）"
+  elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+    issue "$PHMR_ENV 环境缺少 torch 或 prompt_hmr"
+  elif [[ "$DO_DEPS" -eq 1 ]]; then
+    CURRENT_STEP="安装 PromptHMR 依赖"
+    warn "PromptHMR 依赖不完整；优先使用上游安装脚本（含 CUDA 扩展编译）"
+    note "cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+  fi
+  # CUDA 扩展 droid_backends_intr（DROID-SLAM 标定必需）
+  if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch droid_backends_intr; then
+    ok "droid_backends_intr 可导入"
+  else
+    local_py="$(env_python "$PHMR_ENV" 2>/dev/null || echo '')"
+    if [[ -n "$local_py" && -d "$PROMPTHMR_DIR/pipeline/droidcalib/build" ]]; then
+      issue "droid_backends_intr 未安装，但已有 build 目录（可尝试重新编译）"
+    else
+      issue "缺少 GPU 扩展 droid_backends_intr（DROID-SLAM 相机标定必需）"
+    fi
+    note "编译方法：cd third_party/PromptHMR/pipeline/droidcalib && python setup.py install"
+  fi
+else
+  issue "PromptHMR 环境不存在：$PHMR_ENV"
+  note "创建方法：conda create -n $PHMR_ENV python=3.11 -y && conda activate $PHMR_ENV && cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+fi
+
+# ---------------------------------------------------------------- 5. 模型
+step "5/6 模型权重（不纳入 Git）"
+
+# PromptHMR 推理所需权重（相对 third_party/PromptHMR）
+PHMR_WEIGHTS=(
+  data/pretrain/phmr/checkpoint.ckpt
+  data/pretrain/phmr/config.yaml
+  data/pretrain/phmr_vid/prhmr_release_002.ckpt
+  data/pretrain/phmr_vid/prhmr_release_002.yaml
+  data/pretrain/sam_vit_h_4b8939.pth
+  data/pretrain/sam2_ckpts/sam2_hiera_tiny.pt
+  data/pretrain/sam2_ckpts/keypoint_rcnn_5ad38f.pkl
+  data/pretrain/camcalib_sa_biased_l2.ckpt
+  data/pretrain/droidcalib.pth
+  data/pretrain/vitpose-h-coco_25.pth
+)
+# 人体模型：需在 SMPL-X / SMPL 官网注册后下载，无法自动获取
+BODY_WEIGHTS=(
+  data/body_models/smplx/SMPLX_NEUTRAL.npz
+  data/body_models/smplx/SMPLX_neutral_array_f32_slim.npz
+  data/body_models/smpl/SMPL_NEUTRAL.pkl
+  data/body_models/smplx2smpl.pkl
+  data/body_models/smpl_mean_params.npz
+  data/body_models/J_regressor_h36m.npy
+  data/body_models/smplx2smpl_joints.npy
+)
+
+# 权重文件的最小体积下限（字节）。用于识别「下载到的其实是 HTML 错误页」这类坏文件；
+# 阈值取真实体积的十分之一左右，宁松勿紧，避免误杀。
+min_bytes_for() {  # $1 = 相对 PromptHMR 的路径
+  case "$1" in
+    data/pretrain/phmr/checkpoint.ckpt)          echo 100000000 ;;
+    data/pretrain/phmr_vid/prhmr_release_002.ckpt) echo 10000000 ;;
+    data/pretrain/sam_vit_h_4b8939.pth)          echo 100000000 ;;
+    data/pretrain/sam2_ckpts/sam2_hiera_tiny.pt) echo 10000000 ;;
+    data/pretrain/sam2_ckpts/keypoint_rcnn_5ad38f.pkl) echo 10000000 ;;
+    data/pretrain/camcalib_sa_biased_l2.ckpt)    echo 10000000 ;;
+    data/pretrain/droidcalib.pth)                echo 1000000 ;;
+    data/pretrain/vitpose-h-coco_25.pth)         echo 100000000 ;;
+    data/body_models/smplx/SMPLX_NEUTRAL.npz)    echo 10000000 ;;
+    data/body_models/smplx/SMPLX_neutral_array_f32_slim.npz) echo 10000000 ;;
+    data/body_models/smpl/SMPL_NEUTRAL.pkl)      echo 10000000 ;;
+    data/body_models/smplx2smpl.pkl)             echo 10000000 ;;
+    *)                                           echo 1 ;;
+  esac
+}
+
+# 文件是否可用：存在、体积达标、且不是被重定向保存下来的 HTML 页面
+weight_ok() {  # $1 = 文件路径, $2 = 相对 PromptHMR 的路径
+  local f="$1" rel="$2" min size
+  [[ -f "$f" ]] || return 1
+  min="$(min_bytes_for "$rel")"
+  size="$(stat -Lc%s -- "$f" 2>/dev/null || echo 0)"
+  [[ "$size" -ge "$min" ]] || return 1
+  if [[ "$min" -gt 1 ]] && head -c 16 -- "$f" 2>/dev/null | grep -qi '^[[:space:]]*<'; then
+    return 1
+  fi
+  return 0
+}
+
+# 从缓存硬链接（同一文件系统不占额外空间），失败则软链。
+# 缓存目录允许三种布局，便于直接指向手边已有的模型：
+#   <cache>/data/pretrain/...                （仓库根或 PromptHMR 子模块根）
+#   <cache>/pretrain/...                     （直接指向 data/ 目录）
+link_from_cache() {  # $1 = 目标绝对路径, $2 = 相对 PromptHMR 的路径（形如 data/pretrain/x）
+  local dst="$1" rel="$2" src="" cand
+  [[ -n "$MODEL_CACHE" ]] || return 1
+  [[ -e "$dst" ]] && return 0
+  for cand in \
+      "$MODEL_CACHE/$rel" \
+      "$MODEL_CACHE/${rel#data/}" \
+      "$MODEL_CACHE/third_party/PromptHMR/$rel"; do
+    if [[ -f "$cand" ]]; then src="$cand"; break; fi
+  done
+  [[ -n "$src" ]] || return 1
+  src="$(readlink -f -- "$src")"
+  mkdir -p -- "$(dirname -- "$dst")"
+  ln -- "$src" "$dst" 2>/dev/null || ln -s -- "$src" "$dst"
+  return 0
+}
+
+# 官方公开下载（仅缺失时触发；失败只提示，不中断）
+download_weight() {  # $1 = 目标绝对路径, $2 = 相对路径
+  local dst="$1" rel="$2" py
+  py="$(env_python "$PHMR_ENV" 2>/dev/null || echo '')"
+  [[ -n "$py" && -x "$py" ]] || return 1
+  mkdir -p -- "$(dirname -- "$dst")"
+  case "$rel" in
+    data/pretrain/sam_vit_h_4b8939.pth)
+      wget -q --show-progress --continue \
+        -O "$dst" https://dl.fbaipublicfiles.com/segment_anything/sam_vit_h_4b8939.pth 2>/dev/null || return 1 ;;
+    data/pretrain/droidcalib.pth)
+      "$py" -m gdown -q -O "$dst" \
+        https://drive.google.com/file/d/14hgb59Jk2Pvfiqy4nntE7dUrcKgFmKSj/view >/dev/null 2>&1 || return 1 ;;
+    data/pretrain/camcalib_sa_biased_l2.ckpt)
+      "$py" -m gdown -q -O "$dst" \
+        https://drive.google.com/file/d/1t4tO0OM5s8XDvAzPW-5HaOkQuV3dHBdO/view >/dev/null 2>&1 || return 1 ;;
+    data/pretrain/vitpose-h-coco_25.pth)
+      "$py" -m gdown -q -O "$dst" \
+        https://drive.google.com/file/d/1ZprPoNXe_f9a9flr0RhS3XCJBfqhFSeE/view >/dev/null 2>&1 || return 1 ;;
+    *)
+      return 1 ;;
+  esac
+}
+
+missing_pretrain=0
+for rel in "${PHMR_WEIGHTS[@]}"; do
+  dst="$PROMPTHMR_DIR/$rel"
+  if [[ -f "$dst" ]] && weight_ok "$dst" "$rel"; then continue; fi
+  if [[ -f "$dst" ]]; then
+    warn "$rel 体积异常或不是有效权重"
+    [[ "$CHECK_ONLY" -eq 0 ]] && rm -f -- "$dst"   # --check 绝不改动文件系统
+  fi
+  if link_from_cache "$dst" "$rel" && weight_ok "$dst" "$rel"; then
+    ok "$rel（从缓存复用）"
+  elif [[ "$DO_MODELS" -eq 1 && "$CHECK_ONLY" -eq 0 ]] && download_weight "$dst" "$rel"; then
+    if weight_ok "$dst" "$rel"; then
+      ok "$rel（已下载）"
+    else
+      rm -f -- "$dst"
+      missing_pretrain=1
+      issue "下载失败：$rel（拿到的是 HTML 错误页，多为 Google Drive 配额限制）"
+      note "手动下载后放到 third_party/PromptHMR/$rel，或用 --model-cache 指向已有的 data 目录"
+    fi
+  else
+    missing_pretrain=1
+    issue "缺少模型：$rel"
+  fi
+done
+[[ "$missing_pretrain" -eq 0 ]] && ok "PromptHMR 推理权重齐全"
+
+# 目录型权重（gdown 文件夹）缺失时给出确切命令
+for rel in data/pretrain/phmr data/pretrain/phmr_vid data/pretrain/sam2_ckpts; do
+  [[ -d "$PROMPTHMR_DIR/$rel" ]] || issue "缺少权重目录：$rel"
+done
+
+missing_body=0
+for rel in "${BODY_WEIGHTS[@]}"; do
+  dst="$PROMPTHMR_DIR/$rel"
+  if [[ -f "$dst" ]] && weight_ok "$dst" "$rel"; then continue; fi
+  if [[ -f "$dst" ]]; then
+    warn "$rel 体积异常或不是有效权重"
+    [[ "$CHECK_ONLY" -eq 0 ]] && rm -f -- "$dst"   # --check 绝不改动文件系统
+  fi
+  if link_from_cache "$dst" "$rel" && weight_ok "$dst" "$rel"; then
+    ok "$rel（从缓存复用）"
+  else
+    missing_body=1
+    issue "缺少人体模型：$rel"
+  fi
+done
+if [[ "$missing_body" -eq 1 ]]; then
+  note "人体模型需注册下载：cd third_party/PromptHMR && bash scripts/fetch_smplx.sh"
+  note "或用 --model-cache 指向已有 data 目录直接复用（不会重复下载）"
+else
+  ok "人体模型齐全"
+fi
+
+# GMR 需要 SMPL-X 模型目录（smplx 包格式：SMPLX_NEUTRAL.npz）
+GMR_SMPLX_DIR="$GMR_DIR/assets/body_models/smplx"
+if [[ -f "$GMR_SMPLX_DIR/SMPLX_NEUTRAL.npz" ]]; then
+  ok "GMR SMPL-X 模型就绪（$(readlink -f -- "$GMR_SMPLX_DIR")）"
+else
+  resolved=""
+  # 优先用本仓库自己的 body models，其次缓存，最后常见安装位置
+  for cand in "${SMPLX_MODELS_ROOT:-}" \
+              "$PROMPTHMR_DIR/data/body_models/smplx" \
+              "${MODEL_CACHE:+$MODEL_CACHE/body_models/smplx}" \
+              "${MODEL_CACHE:+$MODEL_CACHE/data/body_models/smplx}" \
+              "$HOME/motion_datasets/models_smplx_v1_1/models/smplx" \
+              "$HOME/motion_datasets/models/smplx"; do
+    [[ -n "$cand" && -f "$cand/SMPLX_NEUTRAL.npz" ]] && { resolved="$cand"; break; }
+  done
+  if [[ -n "$resolved" && "$CHECK_ONLY" -eq 0 ]]; then
+    mkdir -p -- "$GMR_DIR/assets/body_models"
+    ln -sfn -- "$resolved" "$GMR_SMPLX_DIR"
+    ok "已链接 GMR SMPL-X 模型 → $resolved"
+  else
+    issue "GMR 缺少 SMPL-X 模型目录：$GMR_SMPLX_DIR/SMPLX_NEUTRAL.npz"
+    note "用 SMPLX_MODELS_ROOT=<含 SMPLX_NEUTRAL.npz 的目录> ./install.sh 自动建立软链"
+  fi
+fi
+
+# ---------------------------------------------------------------- 6. 自检报告
+step "6/6 环境自检"
+
+# 项目自身依赖
+if run_in_env_at "$GMR_ENV" "$GMR_DIR" -c "import numpy, scipy" >/dev/null 2>&1; then
+  ok "核心 Python 包（numpy/scipy）可用"
+else
+  issue "缺少 numpy/scipy：pip install -r requirements.txt"
+fi
+
+# git 工作区状态（补丁方案的正常表现：子模块显示为 modified）
+dirty="$(git -C "$SCRIPT_DIR" submodule status | grep -E '^[+-]' || true)"
+if [[ -z "$dirty" ]]; then
+  ok "子模块工作区与锁定版本一致"
+else
+  note "子模块工作区因已应用补丁而显示为 modified，属预期（$(echo "$dirty" | wc -l) 个）"
+fi
+
+echo
+if [[ "${#ISSUES[@]}" -eq 0 ]]; then
+  printf '%s安装完成，环境自检通过。%s\n' "$GREEN" "$RESET"
+  printf '  下一步：\n'
+  printf '    %s./video2robot.sh <视频文件.mp4>%s     # 视频 → PartyMimic NPZ\n' "$DIM" "$RESET"
+  printf '    %s./install.sh --check%s                # 随时复查环境\n' "$DIM" "$RESET"
+  [[ "${#NOTES[@]}" -gt 0 ]] && { echo; printf '提示：\n'; for n in "${NOTES[@]}"; do printf '  - %s\n' "$n"; done; }
+  exit 0
+fi
+
+printf '%s自检发现 %d 个问题：%s\n' "$RED" "${#ISSUES[@]}" "$RESET"
+for i in "${ISSUES[@]}"; do printf '  %s✗%s %s\n' "$RED" "$RESET" "$i"; done
+if [[ "${#NOTES[@]}" -gt 0 ]]; then
+  echo
+  printf '修复提示：\n'
+  for n in "${NOTES[@]}"; do printf '  - %s\n' "$n"; done
+fi
+exit 1

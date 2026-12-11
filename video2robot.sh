@@ -48,6 +48,8 @@ DATA_ROOT="$(realpath -m -- "${VIDEO2ROBOT_DATA_ROOT:-$HOME/motion_datasets/vide
 # PartyMimic checkout: $PARTYMIMIC_ROOT, else the sibling directory of this repository.
 PARTYMIMIC_ROOT="${PARTYMIMIC_ROOT:-$(realpath -m -- "$REPO/../PartyMimic")}"
 PARTYMIMIC_PYTHON="$PARTYMIMIC_ROOT/.venv/bin/python"
+# PromptHMR 所在的 Conda 环境：默认沿用既有约定，可用 PHMR_ENV 覆盖。
+PHMR_ENV="${PHMR_ENV:-phmr_pt2.6}"
 
 # 允许直接从普通终端执行，无需事先手动 conda activate gmr。
 activate_gmr() {
@@ -303,7 +305,7 @@ cmd_generate() {
   echo "项目：$PROJECT"
   cd "$REPO"
   CURRENT_STEP="PromptHMR → GMR 流水线"
-  python scripts/run_pipeline.py --project "$PROJECT" --robot unitree_g1 --phmr-env phmr_pt2.6
+  python scripts/run_pipeline.py --project "$PROJECT" --robot unitree_g1 --phmr-env "$PHMR_ENV"
 
   # run_pipeline.py 在跳过阶段时也会返回成功，因此必须检查实际 PKL。
   CURRENT_STEP="GMR 输出检查"

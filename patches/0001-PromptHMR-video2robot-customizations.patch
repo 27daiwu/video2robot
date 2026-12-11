@@ -1,0 +1,811 @@
+diff --git a/.gitignore b/.gitignore
+index 2c8d5c7..c290307 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -50,3 +50,6 @@ ipython_config.py
+ 
+ # pyenv
+ .python-version
++
++# video2robot: downloaded checkpoint cache under scripts/ (not source, not weights we track)
++scripts/data/
+diff --git a/.gitmodules b/.gitmodules
+new file mode 100644
+index 0000000..f7601f9
+--- /dev/null
++++ b/.gitmodules
+@@ -0,0 +1,6 @@
++[submodule "python_libs/chumpy"]
++	path = python_libs/chumpy
++	url = https://github.com/mattloper/chumpy.git
++[submodule "python_libs/pytorch3d"]
++	path = python_libs/pytorch3d
++	url = https://github.com/facebookresearch/pytorch3d.git
+diff --git a/pipeline/droidcalib/setup.py b/pipeline/droidcalib/setup.py
+index c14c104..c1ef402 100644
+--- a/pipeline/droidcalib/setup.py
++++ b/pipeline/droidcalib/setup.py
+@@ -1,62 +1,29 @@
+ from setuptools import setup
+ from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+-
+ import os.path as osp
+ ROOT = osp.dirname(osp.abspath(__file__))
+ 
+-# setup(
+-#     name='droid_backends_intr',
+-#     version='0.3',
+-#     ext_modules=[
+-#         CUDAExtension('droid_backends_intr',
+-#             include_dirs=[osp.join(ROOT, 'thirdparty/eigen')],
+-#             sources=[
+-#                 'src/droid.cpp', 
+-#                 'src/droid_kernels.cu',
+-#                 'src/correlation_kernels.cu',
+-#                 'src/altcorr_kernel.cu',
+-#             ],
+-#             extra_compile_args={
+-#                 'cxx': ['-O3'],
+-#                 'nvcc': ['-O3',
+-#                     '-gencode=arch=compute_60,code=sm_60',
+-#                     '-gencode=arch=compute_61,code=sm_61',
+-#                     '-gencode=arch=compute_70,code=sm_70',
+-#                     '-gencode=arch=compute_75,code=sm_75',
+-#                     '-gencode=arch=compute_80,code=sm_80',
+-#                     '-gencode=arch=compute_86,code=sm_86',
+-#                     '-gencode=arch=compute_90,code=sm_90',
+-#                 ]
+-#             }),
+-#     ],
+-#     cmdclass={ 'build_ext' : BuildExtension }
+-# )
+-
+ setup(
+-    name='lietorch',
++    name='droid_backends_intr',
+     version='0.3',
+-    description='Lie Groups for PyTorch',
+-    packages=['lietorch'],
+-    package_dir={'': 'thirdparty/lietorch'},
+     ext_modules=[
+-        CUDAExtension('lietorch_backends', 
+-            include_dirs=[
+-                osp.join(ROOT, 'thirdparty/lietorch/lietorch/include'), 
+-                osp.join(ROOT, 'thirdparty/eigen')],
++        CUDAExtension('droid_backends_intr',
++            include_dirs=[osp.join(ROOT, 'thirdparty/eigen')],
+             sources=[
+-                'thirdparty/lietorch/lietorch/src/lietorch.cpp', 
+-                'thirdparty/lietorch/lietorch/src/lietorch_gpu.cu',
+-                'thirdparty/lietorch/lietorch/src/lietorch_cpu.cpp'],
++                'src/droid.cpp',
++                'src/droid_kernels.cu',
++                'src/correlation_kernels.cu',
++                'src/altcorr_kernel.cu',
++            ],
+             extra_compile_args={
+-                'cxx': ['-O2'], 
+-                'nvcc': ['-O2',
+-                    '-gencode=arch=compute_60,code=sm_60', 
+-                    '-gencode=arch=compute_61,code=sm_61', 
+-                    '-gencode=arch=compute_70,code=sm_70', 
++                'cxx': ['-O3'],
++                'nvcc': ['-O3',
+                     '-gencode=arch=compute_75,code=sm_75',
+                     '-gencode=arch=compute_80,code=sm_80',
+-                    '-gencode=arch=compute_86,code=sm_86', 
++                    '-gencode=arch=compute_86,code=sm_86',
+                     '-gencode=arch=compute_90,code=sm_90',
++                    '-gencode=arch=compute_100,code=sm_100',
++                    '-gencode=arch=compute_120,code=sm_120',
+                 ]
+             }),
+     ],
+diff --git a/pipeline/droidcalib/src/altcorr_kernel.cu b/pipeline/droidcalib/src/altcorr_kernel.cu
+index f418f5c..b53be29 100644
+--- a/pipeline/droidcalib/src/altcorr_kernel.cu
++++ b/pipeline/droidcalib/src/altcorr_kernel.cu
+@@ -306,7 +306,7 @@ std::vector<torch::Tensor> altcorr_cuda_forward(
+   const dim3 threads(BLOCK_H, BLOCK_W);
+ 
+ 
+-  AT_DISPATCH_FLOATING_TYPES_AND_HALF(fmap1.type(), "altcorr_forward_kernel", ([&] {
++  AT_DISPATCH_FLOATING_TYPES_AND_HALF(fmap1.scalar_type(), "altcorr_forward_kernel", ([&] {
+     altcorr_forward_kernel<scalar_t><<<blocks, threads>>>(
+         fmap1.packed_accessor32<scalar_t,4,torch::RestrictPtrTraits>(),
+         fmap2.packed_accessor32<scalar_t,4,torch::RestrictPtrTraits>(),
+diff --git a/pipeline/droidcalib/src/correlation_kernels.cu b/pipeline/droidcalib/src/correlation_kernels.cu
+index 2812067..df5735c 100644
+--- a/pipeline/droidcalib/src/correlation_kernels.cu
++++ b/pipeline/droidcalib/src/correlation_kernels.cu
+@@ -142,7 +142,7 @@ std::vector<torch::Tensor> corr_index_cuda_forward(
+   torch::Tensor corr = torch::zeros(
+     {batch_size, 2*radius+1, 2*radius+1, ht, wd}, opts);
+ 
+-  AT_DISPATCH_FLOATING_TYPES_AND_HALF(volume.type(), "sampler_forward_kernel", ([&] {
++  AT_DISPATCH_FLOATING_TYPES_AND_HALF(volume.scalar_type(), "sampler_forward_kernel", ([&] {
+     corr_index_forward_kernel<scalar_t><<<blocks, threads>>>(
+       volume.packed_accessor32<scalar_t,5,torch::RestrictPtrTraits>(),
+       coords.packed_accessor32<float,4,torch::RestrictPtrTraits>(),
+@@ -173,7 +173,7 @@ std::vector<torch::Tensor> corr_index_cuda_backward(
+   const dim3 threads(BLOCK, BLOCK);
+ 
+ 
+-  AT_DISPATCH_FLOATING_TYPES_AND_HALF(volume.type(), "sampler_backward_kernel", ([&] {
++  AT_DISPATCH_FLOATING_TYPES_AND_HALF(volume.scalar_type(), "sampler_backward_kernel", ([&] {
+     corr_index_backward_kernel<scalar_t><<<blocks, threads>>>(
+       coords.packed_accessor32<float,4,torch::RestrictPtrTraits>(),
+       corr_grad.packed_accessor32<scalar_t,5,torch::RestrictPtrTraits>(),
+diff --git a/scripts/fetch_data.sh b/scripts/fetch_data.sh
+old mode 100644
+new mode 100755
+diff --git a/scripts/fetch_smplx.sh b/scripts/fetch_smplx.sh
+old mode 100644
+new mode 100755
+diff --git a/scripts/install_blackwell.sh b/scripts/install_blackwell.sh
+new file mode 100755
+index 0000000..424e967
+--- /dev/null
++++ b/scripts/install_blackwell.sh
+@@ -0,0 +1,347 @@
++#!/bin/bash
++# ============================================================================
++# PromptHMR Installation Script (Blackwell GPU sm_120 only)
++# ============================================================================
++#
++# Environment: NVIDIA RTX PRO 6000 Blackwell (sm_120)
++# PyTorch: 2.9.1 + CUDA 12.8
++# Python: 3.11
++#
++# Usage:
++#   conda create -n phmr python=3.11 -y
++#   conda activate phmr
++#   bash scripts/install_blackwell.sh
++#
++# ============================================================================
++
++set -e
++
++SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++ROOT_DIR="$(dirname "$SCRIPT_DIR")"
++cd "$ROOT_DIR"
++
++echo "============================================"
++echo "PromptHMR Blackwell GPU Installation Start"
++echo "============================================"
++
++# GCC-11 setup (applied to all builds)
++export CC=/usr/bin/gcc-11
++export CXX=/usr/bin/g++-11
++export CUDAHOSTCXX=/usr/bin/g++-11
++
++# ----------------------------------------------------------------------------
++# Step 1: PyTorch 2.9.1 + CUDA 12.8 + xformers installation
++# - Blackwell sm_120 requires PyTorch 2.7+
++# - xformers requires PyTorch 2.9.1, so install 2.9.1 from the start
++# ----------------------------------------------------------------------------
++echo ""
++echo "[1/9] Installing PyTorch 2.9.1 + xformers..."
++pip install torch torchvision torchaudio xformers --index-url https://download.pytorch.org/whl/cu128
++
++# ----------------------------------------------------------------------------
++# Step 2: Basic dependencies installation
++# ----------------------------------------------------------------------------
++echo ""
++echo "[2/9] Installing basic dependencies..."
++pip install -r requirements.txt
++
++# ----------------------------------------------------------------------------
++# Step 3: Submodule and Eigen library download
++# - lietorch: DROID-SLAM Lie Group operations
++# - eigen: Required for lietorch and droid_backends_intr build
++# ----------------------------------------------------------------------------
++echo ""
++echo "[3/9] Downloading Submodule and Eigen..."
++
++# git submodule init (lietorch etc.)
++cd "$ROOT_DIR"
++if [ -f ".gitmodules" ]; then
++    git submodule update --init --recursive 2>/dev/null || true
++fi
++
++# Clone lietorch if not present
++mkdir -p "$ROOT_DIR/pipeline/droidcalib/thirdparty"
++cd "$ROOT_DIR/pipeline/droidcalib/thirdparty"
++if [ ! -d "lietorch" ] || [ ! -f "lietorch/lietorch/lietorch.py" ]; then
++    rm -rf lietorch
++    git clone --depth 1 https://github.com/princeton-vl/lietorch.git
++fi
++
++# Download Eigen
++if [ ! -d "eigen" ] || [ ! -f "eigen/Eigen/Dense" ]; then
++    rm -rf eigen
++    git clone --depth 1 https://gitlab.com/libeigen/eigen.git
++fi
++
++# ----------------------------------------------------------------------------
++# Step 4: lietorch source build
++# - DROID-SLAM Lie Group operations library
++# ----------------------------------------------------------------------------
++echo ""
++echo "[4/9] Building lietorch..."
++cd "$ROOT_DIR/pipeline/droidcalib"
++
++# Create setup.py for lietorch
++cat > setup.py << 'EOF'
++from setuptools import setup
++from torch.utils.cpp_extension import BuildExtension, CUDAExtension
++import os.path as osp
++ROOT = osp.dirname(osp.abspath(__file__))
++
++setup(
++    name='lietorch',
++    version='0.3',
++    packages=['lietorch'],
++    package_dir={'': 'thirdparty/lietorch'},
++    ext_modules=[
++        CUDAExtension('lietorch_backends',
++            include_dirs=[
++                osp.join(ROOT, 'thirdparty/lietorch/lietorch/include'),
++                osp.join(ROOT, 'thirdparty/eigen')],
++            sources=[
++                'thirdparty/lietorch/lietorch/src/lietorch.cpp',
++                'thirdparty/lietorch/lietorch/src/lietorch_gpu.cu',
++                'thirdparty/lietorch/lietorch/src/lietorch_cpu.cpp'],
++            extra_compile_args={
++                'cxx': ['-O2'],
++                'nvcc': ['-O2',
++                    '-gencode=arch=compute_75,code=sm_75',
++                    '-gencode=arch=compute_80,code=sm_80',
++                    '-gencode=arch=compute_86,code=sm_86',
++                    '-gencode=arch=compute_90,code=sm_90',
++                    '-gencode=arch=compute_100,code=sm_100',
++                    '-gencode=arch=compute_120,code=sm_120',
++                ]}),
++    ],
++    cmdclass={ 'build_ext' : BuildExtension }
++)
++EOF
++
++rm -rf build/
++python setup.py install
++
++# ----------------------------------------------------------------------------
++# Step 5: droid_backends_intr source build
++# - DROID-SLAM CUDA backend
++# ----------------------------------------------------------------------------
++echo ""
++echo "[5/9] Building droid_backends_intr..."
++
++# PyTorch 2.9 API compatibility: .type() -> .scalar_type()
++sed -i 's/fmap1\.type()/fmap1.scalar_type()/g' src/altcorr_kernel.cu 2>/dev/null || true
++sed -i 's/volume\.type()/volume.scalar_type()/g' src/correlation_kernels.cu 2>/dev/null || true
++
++# Create setup.py for droid_backends_intr
++cat > setup.py << 'EOF'
++from setuptools import setup
++from torch.utils.cpp_extension import BuildExtension, CUDAExtension
++import os.path as osp
++ROOT = osp.dirname(osp.abspath(__file__))
++
++setup(
++    name='droid_backends_intr',
++    version='0.3',
++    ext_modules=[
++        CUDAExtension('droid_backends_intr',
++            include_dirs=[osp.join(ROOT, 'thirdparty/eigen')],
++            sources=[
++                'src/droid.cpp',
++                'src/droid_kernels.cu',
++                'src/correlation_kernels.cu',
++                'src/altcorr_kernel.cu',
++            ],
++            extra_compile_args={
++                'cxx': ['-O3'],
++                'nvcc': ['-O3',
++                    '-gencode=arch=compute_75,code=sm_75',
++                    '-gencode=arch=compute_80,code=sm_80',
++                    '-gencode=arch=compute_86,code=sm_86',
++                    '-gencode=arch=compute_90,code=sm_90',
++                    '-gencode=arch=compute_100,code=sm_100',
++                    '-gencode=arch=compute_120,code=sm_120',
++                ]
++            }),
++    ],
++    cmdclass={ 'build_ext' : BuildExtension }
++)
++EOF
++
++rm -rf build/
++python setup.py install
++
++# ----------------------------------------------------------------------------
++# Step 6: Additional dependencies
++# - torch_scatter: For BA (Bundle Adjustment) operations
++# - chumpy: For SMPL model loading (using Arthur151 fork)
++# - --no-build-isolation: Fixes build environment isolation issues
++# ----------------------------------------------------------------------------
++echo ""
++echo "[6/9] Installing additional dependencies..."
++cd "$ROOT_DIR"
++
++pip install torch_scatter --no-build-isolation
++
++# chumpy: Original is not NumPy 2.x compatible, using Arthur151 fork
++mkdir -p python_libs
++if [ ! -f "python_libs/chumpy/setup.py" ]; then
++    rm -rf python_libs/chumpy
++    git clone https://github.com/Arthur151/chumpy python_libs/chumpy
++fi
++pip install -e python_libs/chumpy --no-build-isolation
++
++# ----------------------------------------------------------------------------
++# Step 7: detectron2 + sam2 installation (for video pipeline)
++# - detectron2: Required for person detection
++# - sam2: Segment Anything Model 2, required for video tracking
++# ----------------------------------------------------------------------------
++echo ""
++echo "[7/9] Installing detectron2 + sam2 + checkpoints..."
++
++pip install 'git+https://github.com/facebookresearch/detectron2.git' --no-build-isolation
++
++# Download sam2 wheel (if not present)
++if [ ! -f "data/wheels/sam2-1.5-cp311-cp311-linux_x86_64.whl" ]; then
++    echo "Downloading sam2 wheel..."
++    gdown --folder -O ./data/ https://drive.google.com/drive/folders/1IXyhVqL25ofI-tYqyUZCqF-h4V20795H 2>/dev/null || true
++fi
++
++# sam2: Using PromptHMR custom wheel (includes load_video_frames_from_np etc.)
++if [ -f "data/wheels/sam2-1.5-cp311-cp311-linux_x86_64.whl" ]; then
++    pip install data/wheels/sam2-1.5-cp311-cp311-linux_x86_64.whl
++else
++    echo "Warning: sam2 custom wheel not found. Installing PyPI version..."
++    pip install sam2
++    echo "    (Some features may be limited. Full features require data/wheels/sam2-*.whl)"
++fi
++
++# Download checkpoints
++mkdir -p "$ROOT_DIR/data/pretrain/sam2_ckpts"
++
++# SAM2 checkpoint
++if [ ! -f "$ROOT_DIR/data/pretrain/sam2_ckpts/sam2_hiera_tiny.pt" ]; then
++    echo "Downloading SAM2 checkpoint..."
++    if ! wget -q -P "$ROOT_DIR/data/pretrain/sam2_ckpts" https://dl.fbaipublicfiles.com/segment_anything_2/072824/sam2_hiera_tiny.pt; then
++        echo "Warning: SAM2 checkpoint download failed! Manual download required:"
++        echo "    wget -P data/pretrain/sam2_ckpts https://dl.fbaipublicfiles.com/segment_anything_2/072824/sam2_hiera_tiny.pt"
++    fi
++fi
++
++# keypoint_rcnn checkpoint (Detectron2 official model)
++if [ ! -f "$ROOT_DIR/data/pretrain/sam2_ckpts/keypoint_rcnn_5ad38f.pkl" ]; then
++    echo "Downloading keypoint_rcnn checkpoint..."
++    if ! wget -q https://dl.fbaipublicfiles.com/detectron2/COCO-Keypoints/keypoint_rcnn_R_50_FPN_3x/137849621/model_final_a6e10b.pkl \
++        -O "$ROOT_DIR/data/pretrain/sam2_ckpts/keypoint_rcnn_5ad38f.pkl"; then
++        echo "Warning: keypoint_rcnn download failed! Manual download required:"
++        echo "    wget https://dl.fbaipublicfiles.com/detectron2/COCO-Keypoints/keypoint_rcnn_R_50_FPN_3x/137849621/model_final_a6e10b.pkl -O data/pretrain/sam2_ckpts/keypoint_rcnn_5ad38f.pkl"
++    fi
++fi
++
++# ----------------------------------------------------------------------------
++# Step 8: PromptHMR checkpoint download
++# - Auto-run fetch_data.sh
++# - Download GVHMR missing files (coco_aug_dict.pth etc.)
++# ----------------------------------------------------------------------------
++echo ""
++echo "[8/9] Downloading PromptHMR checkpoints..."
++cd "$ROOT_DIR"
++bash scripts/fetch_data.sh
++
++# Download GVHMR missing files (fixes PromptHMR repo bug)
++BODY_MODEL_DIR="$ROOT_DIR/pipeline/gvhmr/hmr4d/utils/body_model"
++GVHMR_RAW_URL="https://github.com/zju3dv/GVHMR/raw/main/hmr4d/utils/body_model"
++
++GVHMR_FILES=(
++    "coco_aug_dict.pth"
++    "smplx2smpl_sparse.pt"
++    "smpl_coco17_J_regressor.pt"
++    "smpl_neutral_J_regressor.pt"
++    "smpl_3dpw14_J_regressor_sparse.pt"
++    "smplx_verts437.pt"
++)
++
++for file in "${GVHMR_FILES[@]}"; do
++    if [ ! -f "$BODY_MODEL_DIR/$file" ]; then
++        echo "Downloading $file (GVHMR)..."
++        wget -q -O "$BODY_MODEL_DIR/$file" "$GVHMR_RAW_URL/$file" \
++            || echo "Warning: $file download failed! Manual download required"
++    fi
++done
++
++# ----------------------------------------------------------------------------
++# Step 9: SMPL-X / SMPL body model download guide
++# - Registration required, manual download instructions provided
++# ----------------------------------------------------------------------------
++echo ""
++echo "[9/9] Checking SMPL-X / SMPL body models..."
++if [ ! -d "$ROOT_DIR/data/body_models/smplx" ] || [ ! -d "$ROOT_DIR/data/body_models/smpl" ]; then
++    echo "Warning: SMPL-X / SMPL body models not found."
++    echo "    Please download manually after registration:"
++    echo "    - https://smpl-x.is.tue.mpg.de"
++    echo "    - https://smpl.is.tue.mpg.de"
++    echo "    - bash scripts/fetch_smplx.sh"
++else
++    echo "SMPL-X / SMPL body models: OK"
++fi
++
++# Create GMR body_models symlink (for video2robot project)
++GMR_DIR="$(dirname "$ROOT_DIR")/GMR"
++if [ -d "$GMR_DIR" ] && [ -d "$ROOT_DIR/data/body_models/smplx" ]; then
++    mkdir -p "$GMR_DIR/assets/body_models"
++    if [ ! -L "$GMR_DIR/assets/body_models/smplx" ] && [ ! -d "$GMR_DIR/assets/body_models/smplx" ]; then
++        ln -s "$ROOT_DIR/data/body_models/smplx" "$GMR_DIR/assets/body_models/smplx"
++        echo "GMR body_models symlink created: OK"
++    fi
++fi
++
++# ----------------------------------------------------------------------------
++# Installation verification
++# ----------------------------------------------------------------------------
++echo ""
++echo "============================================"
++echo "Verifying installation..."
++echo "============================================"
++
++python -c "
++import torch
++print(f'PyTorch: {torch.__version__}')
++print(f'CUDA: {torch.cuda.is_available()}')
++print(f'GPU: {torch.cuda.get_device_name() if torch.cuda.is_available() else \"N/A\"}')
++print(f'sm_120 support: {\"sm_120\" in str(torch.cuda.get_arch_list())}')
++
++import xformers
++print(f'xformers: {xformers.__version__}')
++
++import lietorch
++print('lietorch: OK')
++
++import droid_backends_intr
++print('droid_backends_intr: OK')
++
++import chumpy
++print('chumpy: OK')
++
++import detectron2
++print(f'detectron2: {detectron2.__version__}')
++
++import sam2
++print('sam2: OK')
++
++print()
++print('All installations complete!')
++"
++
++echo ""
++echo "============================================"
++echo "Next step: Download SMPL body models (registration required)"
++echo "============================================"
++echo ""
++echo "If SMPL-X / SMPL body models are missing:"
++echo "   - Register at https://smpl-x.is.tue.mpg.de"
++echo "   - Register at https://smpl.is.tue.mpg.de"
++echo "   - bash scripts/fetch_smplx.sh"
++echo ""
++echo "============================================"
++echo "Usage:"
++echo "  Image: python scripts/demo_phmr.py --image data/examples/example_1.jpg --gravity_align"
++echo "  Video: python scripts/demo_video.py --input-video data/examples/boxing_short.mp4"
++echo "============================================"
+diff --git a/scripts/run_pipeline.py b/scripts/run_pipeline.py
+new file mode 100644
+index 0000000..974eb2b
+--- /dev/null
++++ b/scripts/run_pipeline.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""
++Run PromptHMR pipeline without visualization (viser)
++
++Usage:
++    python scripts/run_pipeline.py --input_video video.mp4
++    python scripts/run_pipeline.py --input_video video.mp4 --static_camera
++"""
++
++import os
++import sys
++import argparse
++from pathlib import Path
++
++# Add parent directory to path
++sys.path.insert(0, str(Path(__file__).parent.parent))
++
++from pipeline.pipeline import Pipeline
++
++
++def main(
++    input_video: str,
++    static_camera: bool = False,
++    output_folder: str = "results",
++):
++    """
++    Run PromptHMR pipeline and save results (no visualization)
++    
++    Args:
++        input_video: Path to input video
++        static_camera: Assume static camera
++        output_folder: Output folder for results
++    """
++    input_video = Path(input_video)
++    if not input_video.exists():
++        raise FileNotFoundError(f"Video not found: {input_video}")
++
++    print(f"[Pipeline] Input: {input_video}")
++    print(f"[Pipeline] Static camera: {static_camera}")
++    
++    # Run pipeline
++    pipeline = Pipeline(static_cam=static_camera)
++    results = pipeline(
++        input_video=str(input_video),
++        output_folder=output_folder,
++        static_cam=static_camera,
++    )
++    
++    # Results are saved automatically by pipeline
++    # PromptHMR saves to output_folder directly (not output_folder/video_name)
++    results_dir = Path(output_folder)
++    
++    print(f"\n[Pipeline] Complete!")
++    print(f"[Pipeline] Results saved to: {results_dir}")
++    print(f"[Pipeline] Files:")
++    for f in sorted(results_dir.iterdir()):
++        if f.is_file():
++            size_mb = f.stat().st_size / (1024 * 1024)
++            print(f"  - {f.name} ({size_mb:.1f} MB)")
++    
++    return results
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description="Run PromptHMR pipeline (no visualization)")
++    parser.add_argument("--input_video", "-i", required=True, help="Input video path")
++    parser.add_argument("--static_camera", "-s", action="store_true", help="Assume static camera")
++    parser.add_argument("--output_folder", "-o", default="results", help="Output folder")
++    
++    args = parser.parse_args()
++    
++    main(
++        input_video=args.input_video,
++        static_camera=args.static_camera,
++        output_folder=args.output_folder,
++    )
++
+diff --git a/scripts/visualize_results.py b/scripts/visualize_results.py
+new file mode 100644
+index 0000000..52aecdf
+--- /dev/null
++++ b/scripts/visualize_results.py
+@@ -0,0 +1,225 @@
++#!/usr/bin/env python3
++"""
++Visualize PromptHMR results with viser (floor, camera, etc.)
++
++Usage:
++    python scripts/visualize_results.py --results_dir results/original
++"""
++
++import os
++import sys
++import argparse
++import time
++import joblib
++import cv2
++import numpy as np
++import torch
++
++sys.path.insert(0, os.path.dirname(__file__) + '/..')
++
++from data_config import SMPLX_PATH
++from prompt_hmr.smpl_family import SMPLX as SMPLX_Layer
++from prompt_hmr.utils.rotation_conversions import axis_angle_to_matrix
++from prompt_hmr.vis.viser import viser_vis_world4d
++from prompt_hmr.vis.traj import get_floor_mesh
++
++
++def load_video_frames(video_path, max_frames=None):
++    """Load frames from video"""
++    cap = cv2.VideoCapture(video_path)
++    frames = []
++    while True:
++        ret, frame = cap.read()
++        if not ret:
++            break
++        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
++        frames.append(frame)
++        if max_frames and len(frames) >= max_frames:
++            break
++    cap.release()
++    return frames
++
++
++def main(
++    results_dir: str,
++    video_path: str = None,
++    viser_total: int = 1500,
++    viser_subsample: int = 1,
++):
++    """
++    Visualize results with viser
++    
++    Args:
++        results_dir: Path to results directory (containing results.pkl)
++        video_path: Path to video file (for camera images)
++        viser_total: Max frames to visualize
++        viser_subsample: Subsample rate
++    """
++# Load results
++    results_pkl = os.path.join(results_dir, "results.pkl")
++    if not os.path.exists(results_pkl):
++        raise FileNotFoundError(f"results.pkl not found: {results_pkl}")
++    
++    print(f"[Visualize] Loading: {results_pkl}")
++    results = joblib.load(results_pkl)
++
++    # Load SMPLX
++    print(f"[Visualize] Loading SMPLX model...")
++    smplx = SMPLX_Layer(SMPLX_PATH).cuda()
++    
++    # Try to find video
++    if video_path is None:
++        # Try common locations
++        for name in ["original.mp4", "video.mp4"]:
++            test_path = os.path.join(os.path.dirname(results_dir), name)
++            if os.path.exists(test_path):
++                video_path = test_path
++                break
++    
++    # Load video frames if available
++    if video_path and os.path.exists(video_path):
++        print(f"[Visualize] Loading video: {video_path}")
++        images = load_video_frames(video_path, max_frames=viser_total)
++        images = images[::viser_subsample]
++    else:
++        print(f"[Visualize] No video found, using placeholder images")
++        # Create placeholder images
++        num_frames = len(results.get("people", {}).get(list(results.get("people", {}).keys())[0], {}).get("frames", []))
++        images = [np.zeros((360, 640, 3), dtype=np.uint8) for _ in range(min(num_frames, viser_total))]
++        images = images[::viser_subsample]
++    
++    # Create world4d from results
++    print(f"[Visualize] Creating world4d...")
++    world4d = create_world4d_from_results(results, step=viser_subsample, total=viser_total)
++    
++    # Compute vertices
++    print(f"[Visualize] Computing vertices...")
++    all_verts = []
++    for k in world4d:
++        world3d = world4d[k]
++        if len(world3d['track_id']) == 0:
++            continue
++        
++        rotmat = axis_angle_to_matrix(world3d['pose'].reshape(-1, 55, 3))
++        verts = smplx(
++            global_orient=rotmat[:, :1].cuda(),
++            body_pose=rotmat[:, 1:22].cuda(),
++            betas=world3d['shape'].cuda(),
++            transl=world3d['trans'].cuda()
++        ).vertices.cpu().numpy()
++        
++        world3d['vertices'] = verts
++        all_verts.append(torch.tensor(verts, dtype=torch.bfloat16))
++    
++    # Create floor mesh
++    if all_verts:
++        all_verts = torch.cat(all_verts)
++        [gv, gf, gc] = get_floor_mesh(all_verts, scale=2)
++        floor = [gv, gf]
++    else:
++        floor = None
++    
++    # Start viser
++    print(f"[Visualize] Starting viser...")
++    server, gui = viser_vis_world4d(
++        images,
++        world4d,
++        smplx.faces,
++        floor=floor,
++        init_fps=30 / viser_subsample
++    )
++    
++    url = f'https://localhost:{server.get_port()}'
++    print(f"\n[Visualize] Open in browser: {url}")
++    print(f"[Visualize] Press Ctrl+C to stop")
++
++    gui_playing, gui_timestep, gui_framerate, num_frames = gui
++    while True:
++        if gui_playing.value:
++            gui_timestep.value = (gui_timestep.value + 1) % num_frames
++        time.sleep(1.0 / gui_framerate.value)
++
++
++def create_world4d_from_results(results, step=1, total=None):
++    """Create world4d dict from PromptHMR results"""
++    camera = results.get('camera_world', results.get('camera', {}))
++    
++    if 'Rwc' in camera:
++        num_frames = len(camera['Rwc'])
++    else:
++        # Fallback
++        people = results.get('people', {})
++        if people:
++            first_person = list(people.values())[0]
++            num_frames = len(first_person.get('frames', []))
++        else:
++            num_frames = 0
++    
++    if total:
++        num_frames = min(num_frames, total)
++    
++    world4d = {}
++    for i in range(0, num_frames, step):
++        pose = []
++        shape = []
++        transl = []
++        track_id = []
++        
++        # People
++        for pid, person in results.get('people', {}).items():
++            frames = person.get('frames', np.arange(100))
++            in_frame = np.where(frames == i)[0]
++            
++            if len(in_frame) == 1:
++                smplx_w = person.get('smplx_world', {})
++                if smplx_w:
++                    pose.append(smplx_w['pose'][in_frame])
++                    shape.append(smplx_w['shape'][in_frame])
++                    transl.append(smplx_w['trans'][in_frame])
++                    track_id.append(person.get('track_id', pid))
++        
++        # Camera
++        if 'Rwc' in camera:
++            Rwc = camera['Rwc'][i]
++            Twc = camera['Twc'][i]
++        else:
++            Rwc = np.eye(3)
++            Twc = np.zeros(3)
++        
++        cam_matrix = np.eye(4)
++        cam_matrix[:3, :3] = Rwc
++        cam_matrix[:3, 3] = Twc
++        
++        idx = i // step
++        if len(track_id) > 0:
++            world4d[idx] = {
++                'pose': torch.tensor(np.concatenate(pose)).float().reshape(len(track_id), -1, 3),
++                'shape': torch.tensor(np.concatenate(shape)).float(),
++                'trans': torch.tensor(np.concatenate(transl)).float(),
++                'track_id': torch.tensor(np.array(track_id)) - 1,
++                'camera': cam_matrix
++            }
++        else:
++            world4d[idx] = {
++                'track_id': np.array([]),
++                'camera': cam_matrix
++            }
++    
++    return world4d
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description="Visualize PromptHMR results")
++    parser.add_argument("--results_dir", "-r", required=True, help="Results directory")
++    parser.add_argument("--video", "-v", help="Video file path")
++    parser.add_argument("--total", type=int, default=1500, help="Max frames")
++    parser.add_argument("--subsample", type=int, default=1, help="Subsample rate")
++    
++    args = parser.parse_args()
++    
++    main(
++        results_dir=args.results_dir,
++        video_path=args.video,
++        viser_total=args.total,
++        viser_subsample=args.subsample,
++    )

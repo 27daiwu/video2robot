@@ -66,43 +66,88 @@ video2robot/
 ## 3. Installation
 
 ```bash
-git clone --recursive https://github.com/27daiwu/video2robot.git
+git clone https://github.com/27daiwu/video2robot.git
 cd video2robot
-# if you cloned without --recursive:
-git submodule update --init --recursive
+./install.sh
 ```
 
-The two submodules are pinned to commits of **our forks** ([`taeyoun811/GMR`](https://github.com/taeyoun811/GMR),
-[`taeyoun811/PromptHMR`](https://github.com/taeyoun811/PromptHMR)); both carry small customizations this pipeline
-relies on (GMR: the `smplx_to_g1` IK config and `utils/smpl.py`; PromptHMR: the `install_blackwell.sh` installer and
-its pipeline/visualisation scripts). They are pinned, not floating: check them with `git submodule status`.
-
-### 3.1 GMR environment (retargeting)
+One script does the rest: it initialises the submodules, applies the patches, installs the conda
+environments, fetches only the model weights you are missing, and ends with an environment
+self-check. It is idempotent, so run it again whenever you pull:
 
 ```bash
+./install.sh --check                       # report only; changes nothing, exits non-zero on problems
+./install.sh --model-cache ~/models/data   # reuse weights you already have
+./install.sh --skip-models --skip-deps     # code and submodules only
+```
+
+Then convert a video:
+
+```bash
+./video2robot.sh /path/to/video.mp4
+```
+
+### 3.1 Submodules: official upstream + patches
+
+Both submodules point at the **official upstream repositories**, each pinned to one commit:
+
+| Submodule | Upstream | Pinned commit |
+|---|---|---|
+| GMR (retargeting) | [YanjieZe/GMR](https://github.com/YanjieZe/GMR) | `62ecdff` |
+| PromptHMR (pose) | [yufu-wang/PromptHMR](https://github.com/yufu-wang/PromptHMR) | `b1147ba` |
+
+The few local changes this pipeline depends on are kept in `patches/` and applied by `install.sh`
+(one patch per submodule, listed in `patches/series`):
+
+- `patches/0001-GMR-video2robot-customizations.patch` — the `smplx_to_g1` IK weights and
+  `utils/smpl.py` batched betas/expression loading.
+- `patches/0001-PromptHMR-video2robot-customizations.patch` — DROID-SLAM extension build flags and
+  newer-torch API fixes, plus the pipeline/visualisation scripts and the Blackwell installer.
+
+Patches are applied to the working tree instead of being committed, so `git status` reports both
+submodules as modified. That is expected and harmless: `./install.sh --check` tells you whether each
+patch is applied, and applying one twice is a no-op.
+
+### 3.2 Conda environments
+
+`install.sh` uses two environments, `gmr` and `phmr`. It picks an existing `phmr_pt2.6` or `phmr`
+automatically; override with `--gmr-env` / `--phmr-env` (or export `PHMR_ENV` before running
+`video2robot.sh`).
+
+If you prefer to build them by hand:
+
+```bash
+# GMR (retargeting)
 conda create -n gmr python=3.10 -y && conda activate gmr
-pip install -e .
-```
+cd third_party/GMR && pip install -e .
 
-Full details, including the robot assets: [GMR README](third_party/GMR/README.md).
-
-### 3.2 PromptHMR environment (pose extraction)
-
-```bash
-# Blackwell (sm_120)
+# PromptHMR (pose extraction) — Blackwell (sm_120):
 conda create -n phmr python=3.11 -y && conda activate phmr
 cd third_party/PromptHMR && bash scripts/install_blackwell.sh
-
-# Other GPUs (Ampere, Hopper, ...)
+# PromptHMR on other GPUs (Ampere, Hopper, ...):
 conda create -n phmr python=3.10 -y && conda activate phmr
-cd third_party/PromptHMR && pip install -e .
+cd third_party/PromptHMR && bash scripts/install.sh --pt_version=2.6
 ```
 
-Model weights are fetched following the [PromptHMR README](third_party/PromptHMR/README.md); SMPL-X body models are licensed separately by their authors and are not distributed here.
+Full details, including robot assets: [GMR README](third_party/GMR/README.md) and
+[PromptHMR README](third_party/PromptHMR/README.md).
 
-If you named the pose environment differently, pass its name through: `--phmr-env <env>` (`run_pipeline.py`) or the constant used by `video2robot.sh`.
+### 3.3 Model weights
 
-### 3.3 API keys (only for prompt → video)
+Weights are **not** tracked by git. They live under `third_party/PromptHMR/data/` (11 GB+) and
+`install.sh` only downloads what is missing. To reuse a copy you already have, point it at that
+`data/` directory — matching files are hard-linked, so nothing is downloaded or duplicated:
+
+```bash
+./install.sh --model-cache /path/to/another/PromptHMR/data
+```
+
+SMPL-X and SMPL body models are gated behind registration at the MPI websites and cannot be fetched
+automatically. Either run `cd third_party/PromptHMR && bash scripts/fetch_smplx.sh`, or point
+`SMPLX_MODELS_ROOT` at a directory containing `SMPLX_NEUTRAL.npz` and let `install.sh` symlink it
+into `third_party/GMR/assets/body_models/smplx`.
+
+### 3.4 API keys (only for prompt → video)
 
 ```bash
 cp .env.example .env
@@ -112,9 +157,9 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 
 Not needed if you always start from an existing MP4.
 
-### 3.4 Paths
+### 3.5 Paths
 
-`video2robot.sh` reads two environment variables:
+`video2robot.sh` reads these environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
