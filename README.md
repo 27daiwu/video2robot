@@ -104,9 +104,10 @@ The few local changes this pipeline depends on are kept in `patches/` and applie
 - `patches/0001-PromptHMR-video2robot-customizations.patch` — DROID-SLAM extension build flags and
   newer-torch API fixes, plus the pipeline/visualisation scripts and the Blackwell installer.
 
-Patches are applied to the working tree instead of being committed, so `git status` reports both
-submodules as modified. That is expected and harmless: `./install.sh --check` tells you whether each
-patch is applied, and applying one twice is a no-op.
+Patches are applied to the working tree instead of being committed. Both submodules are declared
+with `ignore = dirty`, so `git status` stays clean and the patch state lives in one place:
+`./install.sh --check` verifies that each submodule sits on its pinned commit *and* that its patch
+is applied. Applying a patch twice is a no-op.
 
 ### 3.2 Conda environments
 
@@ -164,6 +165,8 @@ Not needed if you always start from an existing MP4.
 | Variable | Default | Meaning |
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | where project directories live, one per video |
+| `PHMR_ENV` | `phmr_pt2.6` | conda environment for PromptHMR pose extraction |
+| `GMR_ENV` | `gmr` | conda environment for GMR retargeting |
 | `PARTYMIMIC_ROOT` | the `PartyMimic` directory next to this repository | path to a PartyMimic checkout; only the optional native-loader validation (`verify`, and the check after `generate`/`crop`) uses it. Override it if your checkout lives elsewhere; validation is skipped with a warning if it is not runnable. |
 | `PARTYMIMIC_G1_XML` | the 30-body G1 MJCF inside the PartyMimic environment | override the MuJoCo model used for forward kinematics (only needed if the automatic lookup fails) |
 | `SUPERMIMIC_ROOT` | — | only for the legacy `--format supermimic` output: a SuperMimic checkout. Nothing else uses it. |

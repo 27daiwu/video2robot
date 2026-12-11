@@ -1,6 +1,8 @@
 [submodule "third_party/GMR"]
 	path = third_party/GMR
 	url = https://github.com/YanjieZe/GMR.git
+	ignore = dirty
 [submodule "third_party/PromptHMR"]
 	path = third_party/PromptHMR
 	url = https://github.com/yufu-wang/PromptHMR.git
+	ignore = dirty

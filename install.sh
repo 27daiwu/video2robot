@@ -154,9 +154,6 @@ else
   warn "未检测到 nvidia-smi：PromptHMR 需要 CUDA GPU，后续步骤可能失败"
 fi
 
-command -v ffmpeg >/dev/null 2>&1 \
-  && ok "ffmpeg 可用" \
-  || { warn "未找到 ffmpeg：非 MP4 输入无法转码（MP4 输入不受影响）"; note "安装 ffmpeg 以支持非 MP4 输入"; }
 
 # ---------------------------------------------------------------- 2. 子模块
 step "2/6 子模块（官方上游 + 补丁）"
@@ -264,6 +261,19 @@ fi
 ok "PromptHMR 环境：$PHMR_ENV"
 ok "GMR 环境：$GMR_ENV"
 
+# ---- 系统依赖（可执行文件层面）
+if command -v ffmpeg >/dev/null 2>&1; then
+  ok "ffmpeg $(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')"
+else
+  issue "缺少系统依赖 ffmpeg（非 MP4 输入转码必需；MP4 输入不受影响）"
+  note "安装 ffmpeg：conda install -c conda-forge ffmpeg -y  或  sudo apt install ffmpeg"
+fi
+if command -v nvidia-smi >/dev/null 2>&1; then
+  ok "CUDA 驱动 $(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)"
+else
+  issue "缺少 CUDA 驱动（nvidia-smi 不可用），PromptHMR 无法运行"
+fi
+
 import_ok() {  # $1 = 环境名, $2 = 工作目录（可为空）, 其余 = 模块
   local env_name="$1" workdir="${2:-$SCRIPT_DIR}"; shift 2
   run_in_env_at "$env_name" "$workdir" - "$@" <<'PY' >/dev/null 2>&1
@@ -273,14 +283,101 @@ for m in sys.argv[1:]:
 PY
 }
 
-ensure_env() {  # $1 = 环境名
-  local env_name="$1"
+ensure_env() {  # $1 = 环境名, $2 = Python 版本
+  local env_name="$1" pyver="${2:-3.11}"
   [[ "$USE_CONDA" -eq 1 && -n "$CONDA_BIN" ]] || return 0
   env_exists "$env_name" && return 0
   [[ "$CHECK_ONLY" -eq 1 ]] && { issue "Conda 环境不存在：$env_name"; return 1; }
-  step "创建 Conda 环境 $env_name (python=3.11)"
-  "$CONDA_BIN" create -y -n "$env_name" python=3.11 >/dev/null || die "创建环境 $env_name 失败"
-  ok "已创建 $env_name"
+  CURRENT_STEP="创建 Conda 环境 $env_name"
+  printf '  %s·%s 创建环境 %s (python=%s)…\n' "$DIM" "$RESET" "$env_name" "$pyver"
+  "$CONDA_BIN" create -y -n "$env_name" "python=$pyver" >/dev/null || die "创建环境 $env_name 失败"
+  ok "已创建 $env_name (python=$pyver)"
+}
+
+# 预编译 CUDA 轮子（lietorch / droid_backends_intr / detectron2 / sam2）不在 Git 里。
+# 先尝试从 --model-cache 复用 data/wheels，再按 cpXY 标签安装；都没有时由调用方回退到源码编译。
+link_phmr_wheels() {
+  [[ -d "$PROMPTHMR_DIR/data/wheels" ]] && return 0
+  [[ -n "$MODEL_CACHE" ]] || return 1
+  local cand
+  for cand in "$MODEL_CACHE/wheels" "$MODEL_CACHE/data/wheels" \
+              "$MODEL_CACHE/third_party/PromptHMR/data/wheels"; do
+    if [[ -d "$cand" ]]; then
+      mkdir -p -- "$PROMPTHMR_DIR/data"
+      cp -al -- "$cand" "$PROMPTHMR_DIR/data/wheels" 2>/dev/null \
+        || cp -a -- "$cand" "$PROMPTHMR_DIR/data/wheels"
+      ok "已从缓存复用预编译轮子 data/wheels"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_phmr_wheels() {  # $1 = python 版本（如 3.12）
+  local pyver="$1" wheel_dir="$PROMPTHMR_DIR/data/wheels" w f installed=0
+  local tag="cp${pyver//./}"         # 3.12 -> cp312
+  [[ -d "$wheel_dir" ]] || return 1
+  for w in lietorch droid_backends_intr detectron2 sam2; do
+    f="$(find "$wheel_dir" -maxdepth 1 -name "${w}-*${tag}-*.whl" 2>/dev/null | head -1)"
+    if [[ -n "$f" ]]; then
+      if run_in_env "$PHMR_ENV" -m pip install --quiet "$f" >/dev/null 2>&1; then
+        [[ "$w" == droid_backends_intr ]] && installed=1
+      else
+        warn "轮子安装失败：$(basename -- "$f")"
+      fi
+    fi
+  done
+  return $(( installed == 1 ? 0 : 1 ))
+}
+
+# PromptHMR 环境的依赖清单与上游 scripts/install.sh 保持一致：
+# torch 2.6 / cu126 + requirements.txt + chumpy + 预编译 CUDA 轮子（data/wheels）。
+# 轮子缺失时才回退到源码编译 droidcalib。
+provision_phmr_env() {
+  local pyver="3.12"
+  ensure_env "$PHMR_ENV" "$pyver" || return 1
+  env_exists "$PHMR_ENV" || return 1
+
+
+  CURRENT_STEP="安装 PromptHMR 依赖"
+  printf '  %s·%s 安装 PyTorch 2.6 + cu126（首次约 2–3 GB，耗时较长）…\n' "$DIM" "$RESET"
+  run_in_env "$PHMR_ENV" -m pip install --quiet --upgrade pip setuptools >/dev/null 2>&1 || true
+  run_in_env "$PHMR_ENV" -m pip install --quiet \
+      torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
+      --index-url https://download.pytorch.org/whl/cu126 >/dev/null \
+    || { issue "PyTorch 安装失败"; return 1; }
+  ok "PyTorch 2.6.0+cu126 已安装"
+
+  # DROID-SLAM 依赖：torch_scatter 必须与 torch 版本/ CUDA 轮子匹配
+  CURRENT_STEP="安装 torch-scatter"
+  run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter \
+      -f https://data.pyg.org/whl/torch-2.6.0+cu126.html >/dev/null 2>&1 \
+    || run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter >/dev/null 2>&1 \
+    || warn "torch-scatter 安装失败（DROID-SLAM 相机标定将不可用）"
+  run_in_env "$PHMR_ENV" -m pip install --quiet -U xformers==0.0.29.post2 \
+      --index-url https://download.pytorch.org/whl/cu126 --no-deps >/dev/null 2>&1 \
+    || warn "xformers 安装失败（部分加速路径不可用）"
+
+  CURRENT_STEP="安装 PromptHMR requirements"
+  run_in_env_at "$PHMR_ENV" "$PROMPTHMR_DIR" -m pip install --quiet -r requirements.txt >/dev/null \
+    || { issue "requirements.txt 安装失败"; return 1; }
+
+
+  run_in_env_at "$PHMR_ENV" "$PROMPTHMR_DIR" -m pip install --quiet -e python_libs/chumpy \
+      --no-build-isolation >/dev/null 2>&1 || warn "chumpy 安装失败（部分功能可能不可用）"
+
+  # 预编译 CUDA 轮子优先（免去本地编译 CUDA 扩展）
+  link_phmr_wheels >/dev/null 2>&1 || true
+  if ! install_phmr_wheels "$pyver"; then
+    CURRENT_STEP="编译 droidcalib CUDA 扩展"
+    printf '  %s·%s 未找到可用轮子，尝试源码编译…\n' "$DIM" "$RESET"
+    if run_in_env_at "$PHMR_ENV" "$PROMPTHMR_DIR/pipeline/droidcalib" setup.py install >/dev/null 2>&1; then
+      ok "droid_backends_intr 已编译安装"
+    else
+      warn "droidcalib 编译失败（下面统一核对会给出结论）"
+    fi
+  fi
+  return 0
 }
 
 # ---- GMR
@@ -295,7 +392,7 @@ if env_exists "$GMR_ENV"; then
       && ok "GMR 依赖已安装" || issue "GMR 依赖安装失败（手工执行：conda run -n $GMR_ENV pip install -e third_party/GMR）"
   fi
 elif [[ "$DO_DEPS" -eq 1 ]]; then
-  ensure_env "$GMR_ENV" || true
+  ensure_env "$GMR_ENV" 3.10 || true
   if env_exists "$GMR_ENV"; then
     CURRENT_STEP="安装 GMR 依赖"
     run_in_env "$GMR_ENV" -m pip install -e "$GMR_DIR" >/dev/null \
@@ -306,31 +403,89 @@ else
 fi
 
 # ---- PromptHMR
+phmr_ready=0
 if env_exists "$PHMR_ENV"; then
-  if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr; then
-    ok "PromptHMR 已安装（torch + prompt_hmr 可导入）"
+  if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers; then
+    ok "PromptHMR 已安装（torch/prompt_hmr/torch_scatter/xformers 可导入）"
+    phmr_ready=1
   elif [[ "$CHECK_ONLY" -eq 1 ]]; then
-    issue "$PHMR_ENV 环境缺少 torch 或 prompt_hmr"
+    issue "$PHMR_ENV 环境缺少 torch / prompt_hmr / torch_scatter / xformers"
   elif [[ "$DO_DEPS" -eq 1 ]]; then
-    CURRENT_STEP="安装 PromptHMR 依赖"
-    warn "PromptHMR 依赖不完整；优先使用上游安装脚本（含 CUDA 扩展编译）"
-    note "cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+    CURRENT_STEP="补齐 PromptHMR 依赖"
+    phmr_tv="$(run_in_env "$PHMR_ENV" -c 'import torch;print(torch.__version__.split("+")[0])' 2>/dev/null || echo '')"
+    phmr_cu="$(run_in_env "$PHMR_ENV" -c 'import torch;print((torch.version.cuda or "").replace(".",""))' 2>/dev/null || echo '')"
+    if [[ -n "$phmr_tv" ]]; then
+      run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter \
+          -f "https://data.pyg.org/whl/torch-${phmr_tv}+cu${phmr_cu}.html" >/dev/null 2>&1 \
+        && ok "已补装 torch-scatter" \
+        || warn "torch-scatter 补装失败（可从上游 data/wheels 或 pyg 轮子源安装）"
+      if ! import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" xformers; then
+        run_in_env "$PHMR_ENV" -m pip install --quiet -U "xformers==0.0.29.post2" \
+            --index-url "https://download.pytorch.org/whl/cu${phmr_cu}" --no-deps >/dev/null 2>&1 \
+          && ok "已补装 xformers" \
+          || warn "xformers 补装失败（PromptHMR 模型导入会失败）"
+      fi
+    fi
+    if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers; then
+      ok "PromptHMR 依赖已补齐"
+      phmr_ready=1
+    else
+      note "仍不完整；可执行 cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+    fi
   fi
-  # CUDA 扩展 droid_backends_intr（DROID-SLAM 标定必需）
+else
+  if [[ "$DO_DEPS" -eq 1 && "$USE_CONDA" -eq 1 && "$CHECK_ONLY" -eq 0 ]]; then
+    provision_phmr_env || true
+    if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers; then
+      ok "PromptHMR 环境已搭建（torch/prompt_hmr/torch_scatter/xformers 可导入）"
+      phmr_ready=1
+    else
+      issue "PromptHMR 环境搭建未完成"
+    fi
+  else
+    issue "PromptHMR 环境不存在：$PHMR_ENV"
+    note "创建方法：./install.sh（自动搭建）或 cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+  fi
+fi
+
+# httpx 走 SOCKS 代理时的 socksio 支持：没有它，权重下载会在代理环境下直接报错。
+if [[ "$phmr_ready" -eq 1 ]] && ! import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" socksio; then
+  if [[ "$DO_DEPS" -eq 1 && "$CHECK_ONLY" -eq 0 ]] \
+     && run_in_env "$PHMR_ENV" -m pip install --quiet "httpx[socks]" >/dev/null 2>&1; then
+    ok "已安装 httpx[socks]（SOCKS 代理下载支持）"
+  else
+    if [[ -n "${http_proxy:-}${https_proxy:-}${all_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}" ]]; then
+      issue "缺少 socksio，当前代理环境下权重下载会失败（pip install httpx[socks]）"
+    else
+      note "未安装 httpx[socks]：直连不受影响，使用 SOCKS 代理下载权重时需补装"
+    fi
+  fi
+fi
+
+# CUDA 扩展 droid_backends_intr（DROID-SLAM 相机标定必需）——不论环境是新建还是既有，
+# 只要环境可用就单独核对，避免「环境刚建好但扩展缺失」被误判为完成。
+if [[ "$phmr_ready" -eq 1 ]]; then
   if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch droid_backends_intr; then
     ok "droid_backends_intr 可导入"
   else
-    local_py="$(env_python "$PHMR_ENV" 2>/dev/null || echo '')"
-    if [[ -n "$local_py" && -d "$PROMPTHMR_DIR/pipeline/droidcalib/build" ]]; then
-      issue "droid_backends_intr 未安装，但已有 build 目录（可尝试重新编译）"
-    else
-      issue "缺少 GPU 扩展 droid_backends_intr（DROID-SLAM 相机标定必需）"
+    repaired=0
+    if [[ "$DO_DEPS" -eq 1 && "$CHECK_ONLY" -eq 0 ]]; then
+      phmr_pyver="$(run_in_env "$PHMR_ENV" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 3.12)"
+      if link_phmr_wheels >/dev/null 2>&1 && install_phmr_wheels "$phmr_pyver"; then
+        ok "droid_backends_intr 已从预编译轮子安装"
+        repaired=1
+      fi
     fi
-    note "编译方法：cd third_party/PromptHMR/pipeline/droidcalib && python setup.py install"
+    if [[ "$repaired" -eq 0 ]]; then
+      issue "缺少 GPU 扩展 droid_backends_intr（DROID-SLAM 相机标定必需）"
+      if command -v nvcc >/dev/null 2>&1; then
+        note "有 nvcc，可编译：cd third_party/PromptHMR/pipeline/droidcalib && python setup.py install"
+      else
+        note "无 nvcc，无法源码编译：请用 --model-cache 指向含 data/wheels 的目录复用预编译轮子，"
+        note "或安装 CUDA toolkit 后重试（conda install -c nvidia cuda-toolkit）"
+      fi
+    fi
   fi
-else
-  issue "PromptHMR 环境不存在：$PHMR_ENV"
-  note "创建方法：conda create -n $PHMR_ENV python=3.11 -y && conda activate $PHMR_ENV && cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
 fi
 
 # ---------------------------------------------------------------- 5. 模型
@@ -526,12 +681,14 @@ else
   issue "缺少 numpy/scipy：pip install -r requirements.txt"
 fi
 
-# git 工作区状态（补丁方案的正常表现：子模块显示为 modified）
-dirty="$(git -C "$SCRIPT_DIR" submodule status | grep -E '^[+-]' || true)"
-if [[ -z "$dirty" ]]; then
-  ok "子模块工作区与锁定版本一致"
+# 子模块指针状态：ignore = dirty 已让工作区补丁不污染 git status，
+# 这里只核对「是否有子模块偏离锁定 commit / 未初始化」。
+drift="$(git -C "$SCRIPT_DIR" submodule status | grep -E '^[+-]' || true)"
+if [[ -z "$drift" ]]; then
+  ok "子模块指针与锁定 commit 一致"
 else
-  note "子模块工作区因已应用补丁而显示为 modified，属预期（$(echo "$dirty" | wc -l) 个）"
+  issue "有子模块偏离锁定 commit 或未初始化（$(printf '%s' "$drift" | wc -l) 个）"
+  note "运行 ./install.sh 同步子模块后重试"
 fi
 
 echo

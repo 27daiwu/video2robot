@@ -48,13 +48,14 @@ DATA_ROOT="$(realpath -m -- "${VIDEO2ROBOT_DATA_ROOT:-$HOME/motion_datasets/vide
 # PartyMimic checkout: $PARTYMIMIC_ROOT, else the sibling directory of this repository.
 PARTYMIMIC_ROOT="${PARTYMIMIC_ROOT:-$(realpath -m -- "$REPO/../PartyMimic")}"
 PARTYMIMIC_PYTHON="$PARTYMIMIC_ROOT/.venv/bin/python"
-# PromptHMR 所在的 Conda 环境：默认沿用既有约定，可用 PHMR_ENV 覆盖。
+# 两个 Conda 环境名：默认沿用既有约定，可用 PHMR_ENV / GMR_ENV 覆盖。
 PHMR_ENV="${PHMR_ENV:-phmr_pt2.6}"
+GMR_ENV="${GMR_ENV:-gmr}"
 
 # 允许直接从普通终端执行，无需事先手动 conda activate gmr。
 activate_gmr() {
-  CURRENT_STEP="Conda gmr 环境激活"
-  if [[ "${CONDA_DEFAULT_ENV:-}" == "gmr" ]]; then
+  CURRENT_STEP="Conda ${GMR_ENV} 环境激活"
+  if [[ "${CONDA_DEFAULT_ENV:-}" == "$GMR_ENV" ]]; then
     return 0
   fi
   if ! command -v conda >/dev/null 2>&1; then
@@ -72,10 +73,10 @@ activate_gmr() {
     # 仅在执行 Conda 自身脚本期间临时关闭 nounset，随后立即恢复。
     set +u
     source "$(conda info --base)/etc/profile.d/conda.sh"
-    conda activate gmr
+    conda activate "$GMR_ENV"
     set -u
   else
-    echo "错误：找不到 conda，请先在已激活 (gmr) 的终端执行。" >&2
+    echo "错误：找不到 conda，请先在已激活 ($GMR_ENV) 的终端执行。" >&2
     exit 1
   fi
 }
@@ -305,7 +306,7 @@ cmd_generate() {
   echo "项目：$PROJECT"
   cd "$REPO"
   CURRENT_STEP="PromptHMR → GMR 流水线"
-  python scripts/run_pipeline.py --project "$PROJECT" --robot unitree_g1 --phmr-env "$PHMR_ENV"
+  python scripts/run_pipeline.py --project "$PROJECT" --robot unitree_g1 --phmr-env "$PHMR_ENV" --gmr-env "$GMR_ENV"
 
   # run_pipeline.py 在跳过阶段时也会返回成功，因此必须检查实际 PKL。
   CURRENT_STEP="GMR 输出检查"

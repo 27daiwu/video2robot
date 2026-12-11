@@ -103,8 +103,9 @@ cd video2robot
 - `patches/0001-PromptHMR-video2robot-customizations.patch`：DROID-SLAM 扩展的编译参数与新版
   torch 的 API 修正，以及 pipeline / 可视化脚本与 Blackwell 安装脚本。
 
-补丁打在子模块工作区而不是提交里，所以 `git status` 会把两个子模块显示为 modified——这是该方案的正常
-表现。`./install.sh --check` 会告诉你每个补丁是否已应用，重复应用是空操作。
+补丁打在子模块工作区而不是提交里。两个子模块都声明了 `ignore = dirty`，因此 `git status` 保持干净，
+补丁状态只由 `./install.sh --check` 统一核对：它同时校验「子模块处于锁定 commit」与「补丁已应用」。
+重复应用是空操作。
 
 ### 3.2 Conda 环境
 
@@ -159,6 +160,8 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 | 环境变量 | 默认值 | 含义 |
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | 项目目录所在位置，一个视频一个目录 |
+| `PHMR_ENV` | `phmr_pt2.6` | PromptHMR 姿态提取所用的 Conda 环境名 |
+| `GMR_ENV` | `gmr` | GMR 重定向所用的 Conda 环境名 |
 | `PARTYMIMIC_ROOT` | 与本仓库同级的 `PartyMimic` 目录 | PartyMimic 仓库路径；只有可选的原生加载器校验（`verify`，以及 `generate`/`crop` 之后的检查）会用到它。checkout 在别处时覆盖它；不可用时校验会跳过并给出警告。 |
 | `PARTYMIMIC_G1_XML` | PartyMimic 环境内的 30 刚体 G1 MJCF | 覆盖前向运动学使用的 MuJoCo 模型（仅在自动查找失败时需要） |
 | `SUPERMIMIC_ROOT` | — | 仅旧版 `--format supermimic` 输出需要，指向一个 SuperMimic checkout；其它流程不用。 |
