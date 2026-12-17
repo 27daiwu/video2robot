@@ -74,6 +74,7 @@ fi
 activate_gmr() {
   CURRENT_STEP="Conda ${GMR_ENV} 环境激活"
   if [[ "${CONDA_DEFAULT_ENV:-}" == "$GMR_ENV" ]]; then
+    unset PYTHONHOME PYTHONPATH
     return 0
   fi
   if ! command -v conda >/dev/null 2>&1; then
@@ -93,6 +94,7 @@ activate_gmr() {
     source "$(conda info --base)/etc/profile.d/conda.sh"
     conda activate "$GMR_ENV"
     set -u
+    unset PYTHONHOME PYTHONPATH
   else
     echo "错误：找不到 conda，请先在已激活 ($GMR_ENV) 的终端执行。" >&2
     exit 1
