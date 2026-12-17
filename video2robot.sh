@@ -48,9 +48,27 @@ DATA_ROOT="$(realpath -m -- "${VIDEO2ROBOT_DATA_ROOT:-$HOME/motion_datasets/vide
 # PartyMimic checkout: $PARTYMIMIC_ROOT, else the sibling directory of this repository.
 PARTYMIMIC_ROOT="${PARTYMIMIC_ROOT:-$(realpath -m -- "$REPO/../PartyMimic")}"
 PARTYMIMIC_PYTHON="$PARTYMIMIC_ROOT/.venv/bin/python"
-# 两个 Conda 环境名：默认沿用既有约定，可用 PHMR_ENV / GMR_ENV 覆盖。
-PHMR_ENV="${PHMR_ENV:-phmr_pt2.6}"
+# 两个 Conda 环境名：统一为 phmr / gmr（与 scripts/run_pipeline.py、web/tasks.py 的默认值一致），
+# 可用 PHMR_ENV / GMR_ENV 覆盖。
+PHMR_ENV_USER="${PHMR_ENV:-}"
+PHMR_ENV="${PHMR_ENV_USER:-phmr}"
 GMR_ENV="${GMR_ENV:-gmr}"
+
+# 复用优先（与 install.sh 一致）：未显式指定 PHMR_ENV、且 phmr 不存在时，退回到已存在的
+# phmr_pt* 环境，避免为了统一名字而重建 / 降级现有环境。
+if [[ -z "$PHMR_ENV_USER" ]] && command -v conda >/dev/null 2>&1; then
+  _conda_base="$(conda info --base 2>/dev/null || echo '')"
+  if [[ -n "$_conda_base" && ! -d "$_conda_base/envs/$PHMR_ENV" ]]; then
+    for _legacy in phmr_pt2.4 phmr_pt2.6; do
+      if [[ -d "$_conda_base/envs/$_legacy" ]]; then
+        echo "提示：未找到 conda 环境 $PHMR_ENV，改用已存在的 $_legacy（建议 conda rename -n $_legacy phmr 统一环境名）。" >&2
+        PHMR_ENV="$_legacy"
+        break
+      fi
+    done
+  fi
+  unset _conda_base
+fi
 
 # 允许直接从普通终端执行，无需事先手动 conda activate gmr。
 activate_gmr() {

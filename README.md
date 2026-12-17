@@ -65,26 +65,52 @@ video2robot/
 
 ## 3. Installation
 
-```bash
-git clone https://github.com/27daiwu/video2robot.git
-cd video2robot
-./install.sh
-```
+The project runs on **two different systems with the same configuration**: native Ubuntu 22.04 and
+WSL Ubuntu 22.04 (RTX 4090, Python 3.11, PyTorch 2.4.0+cu121, conda environment `phmr`). The
+deployment steps are identical for both — follow the single path below.
 
-One script does the rest: it initialises the submodules, applies the patches, installs the conda
-environments, fetches only the model weights you are missing, and ends with an environment
-self-check. It is idempotent, so run it again whenever you pull:
+Do **not** use PromptHMR's `scripts/install_blackwell.sh` on a 4090 — it targets sm_120 (RTX 50 series) only.
 
-```bash
-./install.sh --check                       # report only; changes nothing, exits non-zero on problems
-./install.sh --model-cache ~/models/data   # reuse weights you already have
-./install.sh --skip-models --skip-deps     # code and submodules only
-```
-
-Then convert a video:
+> If the machine already has a usable `phmr` environment, there is nothing to reinstall:
+> `install.sh` reuses it as is — no reinstall, no torch downgrade, no driver / CUDA / weight changes.
 
 ```bash
+git clone https://github.com/27daiwu/video2robot.git && cd video2robot
+./install.sh --skip-deps --skip-models        # submodules + patches only (idempotent)
+
+# 1) GMR (retargeting)
+conda create -n gmr python=3.10 -y && conda activate gmr
+pip install -e third_party/GMR
+
+# 2) PromptHMR (pose extraction): Python 3.11 + PyTorch 2.4.0+cu121 + prebuilt extensions
+cd third_party/PromptHMR
+bash scripts/install.sh --pt_version=2.4 --world-video=true
+conda rename -n phmr_pt2.4 phmr               # unify the environment name to phmr
+cd -
+
+# 3) Model weights (see 3.3; skip if you copied data/ from another machine)
+cd third_party/PromptHMR
+bash scripts/fetch_smplx.sh                   # SMPL-X / SMPL, registration required
+bash scripts/fetch_data.sh                    # PromptHMR weights (Google Drive)
+cd -
+
+# 4) Self-check + run
+./install.sh --check
 ./video2robot.sh /path/to/video.mp4
+```
+
+The first line runs with `--skip-deps --skip-models`, so it only touches code and submodules —
+"environment / weights missing" reports are expected at that point; the self-check in step 4 passes
+once steps 1–3 are done.
+
+If you would rather not build the environments by hand, just run `./install.sh`: it defaults to
+`--pt-version 2.4` (Python 3.11 + torch 2.4.0+cu121), downloads only the missing weights and runs a
+self-check at the end. The script is idempotent, so re-run it after any `git pull`.
+
+```bash
+./install.sh --check                       # report only, never touches files; non-zero exit on problems
+./install.sh --model-cache ~/models/data   # reuse weights you already have, no re-download
+./install.sh --skip-models --skip-deps     # code and submodules only
 ```
 
 ### 3.1 Submodules: official upstream + patches
@@ -111,42 +137,88 @@ is applied. Applying a patch twice is a no-op.
 
 ### 3.2 Conda environments
 
-`install.sh` uses two environments, `gmr` and `phmr`. It picks an existing `phmr_pt2.6` or `phmr`
-automatically; override with `--gmr-env` / `--phmr-env` (or export `PHMR_ENV` before running
-`video2robot.sh`).
+Two environments with names used consistently everywhere: `gmr` (Python 3.10) and `phmr` (pose
+extraction). `video2robot.sh`, `scripts/run_pipeline.py` and `web/tasks.py` all default to `phmr`;
+override with `--phmr-env` / `--gmr-env`, or `export PHMR_ENV=...` before running.
 
-If you prefer to build them by hand:
-
-```bash
-# GMR (retargeting)
-conda create -n gmr python=3.10 -y && conda activate gmr
-cd third_party/GMR && pip install -e .
-
-# PromptHMR (pose extraction) — Blackwell (sm_120):
-conda create -n phmr python=3.11 -y && conda activate phmr
-cd third_party/PromptHMR && bash scripts/install_blackwell.sh
-# PromptHMR on other GPUs (Ampere, Hopper, ...):
-conda create -n phmr python=3.10 -y && conda activate phmr
-cd third_party/PromptHMR && bash scripts/install.sh --pt_version=2.6
-```
+- **Reuse first, never downgrade**: `install.sh` leaves existing environments alone. If `phmr` exists
+  and can import `torch / prompt_hmr / torch_scatter / xformers / droid_backends_intr`, it is reused
+  as is and the self-check prints the actual python / torch / CUDA versions; if `phmr` is missing but
+  `phmr_pt2.4` / `phmr_pt2.6` is already installed, that one is reused too, with a hint to
+  `conda rename` it (`video2robot.sh` falls back the same way when `PHMR_ENV` is not set explicitly).
+  **PyTorch is never downgraded or reinstalled to match `--pt-version`**; when dependencies are
+  incomplete only the missing packages are added and torch stays untouched. A new environment is
+  created only when no usable one exists.
+- **Prebuilt extensions first**: `lietorch`, `droid_backends_intr`, `detectron2` and `sam2` (cp311)
+  from `data/wheels/` are installed by `--world-video=true` or by a plain `pip install`. You therefore
+  **do not need to compile lietorch, upgrade the system CUDA Toolkit, or change the graphics driver** —
+  the machine works even without `nvcc`, and under WSL the driver comes from the Windows host, so
+  `nvidia-smi` working is enough.
+- Other GPUs: only RTX 50 series (sm_120) needs `scripts/install_blackwell.sh`; `--pt_version=2.6`
+  means Python 3.12 + torch 2.6.0+cu126 with the cp312 wheels.
+- **Compatibility**: verified on two systems — native Ubuntu 22.04 and WSL Ubuntu 22.04 — with the
+  **same configuration** (Python 3.11 + torch 2.4.0+cu121 + the cp311 prebuilt extensions), and the
+  deployment steps are identical for both. The dependency side is checked as well: the cu121 index
+  carries the cp311 wheels of torch 2.4.0 / torchvision 0.19.0 / torchaudio 2.4.0 /
+  xformers 0.0.27.post2, `data.pyg.org` carries torch_scatter 2.1.2+pt24cu121, and the cp311 prebuilt
+  extensions are present in the repository. This repository's patches touch no torch-version-dependent
+  API and `requirements.txt` does not pin torch — if it moves torch away from 2.4.0+cu121, restore it
+  per section 10.
 
 Full details, including robot assets: [GMR README](third_party/GMR/README.md) and
 [PromptHMR README](third_party/PromptHMR/README.md).
 
 ### 3.3 Model weights
 
-Weights are **not** tracked by git. They live under `third_party/PromptHMR/data/` (11 GB+) and
-`install.sh` only downloads what is missing. To reuse a copy you already have, point it at that
-`data/` directory — matching files are hard-linked, so nothing is downloaded or duplicated:
+Weights are **not** tracked by git and all live under `third_party/PromptHMR/data/` (~11 GB).
+Three ways to get them:
 
-```bash
-./install.sh --model-cache /path/to/another/PromptHMR/data
-```
+1. **Copy from a machine that already works** (fastest; the weights *and* the prebuilt wheels in
+   `data/wheels/` come along):
 
-SMPL-X and SMPL body models are gated behind registration at the MPI websites and cannot be fetched
-automatically. Either run `cd third_party/PromptHMR && bash scripts/fetch_smplx.sh`, or point
-`SMPLX_MODELS_ROOT` at a directory containing `SMPLX_NEUTRAL.npz` and let `install.sh` symlink it
-into `third_party/GMR/assets/body_models/smplx`.
+   ```bash
+   rsync -a --info=progress2 user@old-host:/path/video2robot/third_party/PromptHMR/data/ third_party/PromptHMR/data/
+   cp -a /mnt/backup/PromptHMR/data/. third_party/PromptHMR/data/      # local disk / USB drive
+   ./install.sh --model-cache /mnt/backup/PromptHMR/data               # or hard-link them in
+   ```
+
+2. **Fetch scripts** (run inside `third_party/PromptHMR`):
+
+   ```bash
+   bash scripts/fetch_smplx.sh    # SMPL-X / SMPL body models
+   bash scripts/fetch_data.sh     # PromptHMR weights (Google Drive + SAM)
+   ```
+
+   `fetch_smplx.sh` requires an account at <https://smpl-x.is.tue.mpg.de> and
+   <https://smpl.is.tue.mpg.de> (confirmed by e-mail); it asks for the username / password
+   interactively and then pulls supplementary files such as `smplx2smpl.pkl` with gdown.
+   See section 10 if Google Drive downloads fail.
+
+3. **Top up what is missing**: `./install.sh` checks every file and downloads only the absent ones.
+
+If a copied `data/body_models/smplx/SMPLX_NEUTRAL.npz` is a broken symlink (pointing at the old
+machine), re-run `fetch_smplx.sh`, or point `SMPLX_MODELS_ROOT` at a directory that contains the
+file and let `install.sh` rebuild the `third_party/GMR/assets/body_models/smplx` symlink.
+
+Required files (relative to `third_party/PromptHMR/`; `./install.sh --check` verifies each one):
+
+| Path | What it is |
+|---|---|
+| `data/pretrain/phmr/checkpoint.ckpt`, `config.yaml` | PromptHMR main weights |
+| `data/pretrain/phmr_vid/prhmr_release_002.ckpt`, `.yaml` | video head |
+| `data/pretrain/camcalib_sa_biased_l2.ckpt` | camera calibration; inference fails without it |
+| `data/pretrain/droidcalib.pth` | DROID-SLAM |
+| `data/pretrain/vitpose-h-coco_25.pth` | ViTPose 2D keypoints |
+| `data/pretrain/sam_vit_h_4b8939.pth` | SAM |
+| `data/pretrain/sam2_ckpts/sam2_hiera_tiny.pt`, `keypoint_rcnn_5ad38f.pkl` | SAM2 tracking / detection |
+| `data/body_models/smplx/SMPLX_NEUTRAL.npz` | SMPL-X (registration required; GMR uses it too) |
+| `data/body_models/smplx/SMPLX_neutral_array_f32_slim.npz` | slim SMPL-X |
+| `data/body_models/smpl/SMPL_NEUTRAL.pkl` | SMPL (registration required) |
+| `data/body_models/smplx2smpl.pkl`, `smplx2smpl_joints.npy`, `J_regressor_h36m.npy`, `smpl_mean_params.npz` | conversion helpers |
+| `data/wheels/*cp311*.whl` | prebuilt extensions: lietorch / droid_backends_intr / detectron2 / sam2 |
+
+GMR additionally needs `third_party/GMR/assets/body_models/smplx/SMPLX_NEUTRAL.npz`; `install.sh`
+symlinks it to the directory above.
 
 ### 3.4 API keys (only for prompt → video)
 
@@ -165,13 +237,32 @@ Not needed if you always start from an existing MP4.
 | Variable | Default | Meaning |
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | where project directories live, one per video |
-| `PHMR_ENV` | `phmr_pt2.6` | conda environment for PromptHMR pose extraction |
+| `PHMR_ENV` | `phmr` | conda environment for PromptHMR pose extraction |
 | `GMR_ENV` | `gmr` | conda environment for GMR retargeting |
 | `PARTYMIMIC_ROOT` | the `PartyMimic` directory next to this repository | path to a PartyMimic checkout; only the optional native-loader validation (`verify`, and the check after `generate`/`crop`) uses it. Override it if your checkout lives elsewhere; validation is skipped with a warning if it is not runnable. |
 | `PARTYMIMIC_G1_XML` | the 30-body G1 MJCF inside the PartyMimic environment | override the MuJoCo model used for forward kinematics (only needed if the automatic lookup fails) |
 | `SUPERMIMIC_ROOT` | — | only for the legacy `--format supermimic` output: a SuperMimic checkout. Nothing else uses it. |
 
 The default data root is the same directory PartyMimic uses as its dataset root, so a clip produced here is immediately addressable there by dance name.
+
+### 3.6 Minimal verification
+
+```bash
+./install.sh --check     # submodules, patches, both conda environments and every weight file
+```
+
+To check just the PromptHMR environment and the GPU:
+
+```bash
+cd third_party/PromptHMR && conda run -n phmr python -c \
+  "import torch, torch_scatter, xformers, lietorch, droid_backends_intr, prompt_hmr; \
+   print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+Printing something like `2.4.0+cu121 12.1 True` means the environment is ready (the same on native
+Ubuntu and on WSL). If the machine already had a different torch version installed, `install.sh`
+reuses that environment and prints its actual versions in the self-check — equally usable. On errors,
+see section 10.
 
 ## 4. Quick start
 
@@ -374,3 +465,21 @@ This project would not exist without the work it wraps:
 | SMPL-X body models | their authors' own license; not distributed here |
 
 > Using this repository end to end means using PromptHMR, so the **Non-Commercial Scientific Research Use Only** restriction applies to the whole chain even though the core code is MIT. Commercial use requires permission from the PromptHMR authors (and from the SMPL-X rights holders for the body models).
+
+## 10. Troubleshooting
+
+The problems that come up most often during installation and the first run, keyed by the error
+message; `./install.sh --check` tells you what is missing before you get here.
+
+| Symptom / error | Cause | Fix |
+|---|---|---|
+| `ImportError: libcudnn*.so.*: cannot open shared object file` | cuDNN missing: the `nvidia-cudnn-cu12` wheel that ships with torch was not fully installed, or `LD_LIBRARY_PATH` points at a system CUDA directory without cuDNN | `unset LD_LIBRARY_PATH` (or drop `/usr/local/cuda*/lib64`) and retry; if it persists, `pip install nvidia-cudnn-cu12`, or reinstall torch from the cu121 index so the dependencies are pulled in |
+| `ImportError: libcusparseLt.so.0: cannot open shared object file` | cuSPARSELt missing (a torch 2.4.0+cu121 dependency that was skipped during install) | `pip install nvidia-cusparselt-cu12` (not the apt system package); or reinstall torch to pull the dependencies in |
+| `The detected CUDA version (x.y) mismatches the version that was used to compile PyTorch (z.w)` | building an extension with the system `nvcc` whose CUDA version differs from torch's | Do not compile. Install the prebuilt wheels: `pip install third_party/PromptHMR/data/wheels/*cp311*.whl`. This pipeline needs neither a system CUDA Toolkit upgrade nor a driver change |
+| `EnvironmentNameNotFound: Could not find conda environment: phmr` | environment name mismatch: the upstream script creates `phmr_pt2.4` | Check with `conda env list`, then `conda rename -n phmr_pt2.4 phmr`; or run `PHMR_ENV=phmr_pt2.4 ./video2robot.sh …` for a one-off (when `PHMR_ENV` is not set explicitly, `install.sh` and `video2robot.sh` reuse an existing `phmr_pt*` automatically) |
+| `conda: command not found` | conda is not loaded in the non-interactive shell | `source ~/miniconda3/etc/profile.d/conda.sh` (or `conda init bash`) and retry |
+| `FileNotFoundError: data/pretrain/…` or a missing `SMPLX_NEUTRAL.npz` | weights not fully downloaded, or a copied symlink still points at the old machine | `./install.sh --check` lists exactly what is missing; fill in with `fetch_data.sh` / `fetch_smplx.sh`, copy `data/` from a working machine, or use `./install.sh --model-cache <data dir>` |
+| gdown reports "cannot retrieve the public link / quota exceeded", or the downloaded file is an HTML page | Google Drive rate limiting | `pip install -U gdown` and re-run `fetch_data.sh`; or download in a browser and place the file at the expected path; or copy `data/` from a working machine. `install.sh` detects and deletes broken HTML files |
+| "missing GPU extension droid_backends_intr" | the prebuilt wheel was not installed | `pip install third_party/PromptHMR/data/wheels/droid_backends_intr-0.3-*cp311*.whl` (same for lietorch / detectron2 / sam2); no `nvcc` needed |
+| torch is no longer 2.4.0+cu121 after `requirements.txt` | some dependency moved torch up or down | Restore it: `pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121`, then `pip install -U xformers==0.0.27.post2 --index-url https://download.pytorch.org/whl/cu121 --no-deps` |
+| the existing `phmr` has a torch version different from the tutorial (e.g. a newer one) | the machine already had another version installed | Nothing to do: `install.sh` reuses it as compatible and never downgrades or reinstalls. Create a separate environment (`--phmr-env <new name>`) only if you want to reproduce the tutorial version exactly |

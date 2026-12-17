@@ -38,9 +38,12 @@ usage() {
   --model-cache <DIR>     已有模型所在目录（镜像 PromptHMR/data 结构），缺失的模型
                           会从该目录硬链接过来，避免重复下载；也可用环境变量
                           VIDEO2ROBOT_MODEL_CACHE 指定
-  --phmr-env <名称>       PromptHMR 的 Conda 环境名（默认自动探测 phmr_pt2.6 / phmr）
+  --phmr-env <名称>       PromptHMR 的 Conda 环境名（默认 phmr）。已存在且可用的环境
+                          会被直接复用：不重装、不降级 PyTorch、不重建
   --gmr-env <名称>        GMR 的 Conda 环境名（默认 gmr）
-  --pt-version <2.4|2.6>  提示中使用的 PromptHMR PyTorch 版本（默认 2.6）
+  --pt-version <2.4|2.6>  自动搭建 PromptHMR 环境时使用的 PyTorch 版本（默认 2.4，即
+                           Python 3.11 + torch 2.4.0+cu121，适配 RTX 20/30/40 系；
+                           2.6 = Python 3.12 + torch 2.6.0+cu126）
   --skip-nested           跳过 PromptHMR 的嵌套子模块（chumpy / pytorch3d，
                           只有其可视化渲染会用到）
   --no-conda              不创建 Conda 环境，仅在已激活的环境里装依赖
@@ -48,6 +51,7 @@ usage() {
 
 示例：
   ./install.sh                                  # 新机器：初始化子模块、打补丁、装依赖、下模型
+  ./install.sh --pt-version 2.4                 # 同上，PromptHMR 用 torch 2.4.0+cu121（默认）
   ./install.sh --model-cache ~/models/data      # 复用已有模型，不重复下载
   ./install.sh --check                          # 只体检，合适放进 CI / 排查环境
 EOF
@@ -61,8 +65,9 @@ USE_CONDA=1
 DO_NESTED=1
 MODEL_CACHE="${VIDEO2ROBOT_MODEL_CACHE:-}"
 PHMR_ENV=""
+PHMR_ENV_EXPLICIT=0
 GMR_ENV="gmr"
-PT_VERSION="2.6"
+PT_VERSION="2.4"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -73,8 +78,8 @@ while [[ $# -gt 0 ]]; do
     --no-conda)    USE_CONDA=0; shift ;;
     --model-cache) MODEL_CACHE="${2:?--model-cache 需要目录参数}"; shift 2 ;;
     --model-cache=*) MODEL_CACHE="${1#*=}"; shift ;;
-    --phmr-env)    PHMR_ENV="${2:?--phmr-env 需要环境名}"; shift 2 ;;
-    --phmr-env=*)  PHMR_ENV="${1#*=}"; shift ;;
+    --phmr-env)    PHMR_ENV="${2:?--phmr-env 需要环境名}"; PHMR_ENV_EXPLICIT=1; shift 2 ;;
+    --phmr-env=*)  PHMR_ENV="${1#*=}"; PHMR_ENV_EXPLICIT=1; shift ;;
     --gmr-env)     GMR_ENV="${2:?--gmr-env 需要环境名}"; shift 2 ;;
     --gmr-env=*)   GMR_ENV="${1#*=}"; shift ;;
     --pt-version)  PT_VERSION="${2:?--pt-version 需要版本号}"; shift 2 ;;
@@ -253,12 +258,10 @@ fi
 # ---------------------------------------------------------------- 4. 依赖
 step "4/6 Python 依赖"
 
-# 环境名探测：显式参数 > 已存在的 phmr_pt2.6 > phmr
-if [[ -z "$PHMR_ENV" ]]; then
-  if [[ -n "$CONDA_BIN" ]] && env_exists phmr_pt2.6; then PHMR_ENV="phmr_pt2.6"
-  else PHMR_ENV="phmr"; fi
-fi
-ok "PromptHMR 环境：$PHMR_ENV"
+# 环境名：默认 phmr（与 video2robot.sh / scripts/run_pipeline.py / web/tasks.py 的默认值一致）；
+# 显式 --phmr-env 优先。phmr 不存在但已有可用的旧环境 phmr_pt* 时直接复用它（见下方「复用优先」），
+# 不强制重建环境，也不降级 / 升级 PyTorch。
+if [[ -z "$PHMR_ENV" ]]; then PHMR_ENV="phmr"; fi
 ok "GMR 环境：$GMR_ENV"
 
 # ---- 系统依赖（可执行文件层面）
@@ -282,6 +285,37 @@ for m in sys.argv[1:]:
     importlib.import_module(m)
 PY
 }
+
+# 复用优先：phmr 不存在时，若旧的 phmr_pt* 环境已经装好且可用，就直接复用它，
+# 不新建环境、不重装 / 降级 torch。
+phmr_env_usable() {  # $1 = 环境名：核心依赖 + CUDA 扩展都能导入
+  import_ok "$1" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers droid_backends_intr
+}
+if [[ -n "$CONDA_BIN" && "$PHMR_ENV_EXPLICIT" -eq 0 ]] && ! env_exists "$PHMR_ENV"; then
+  for legacy in phmr_pt2.4 phmr_pt2.6; do
+    if env_exists "$legacy" && phmr_env_usable "$legacy"; then
+      warn "未找到 $PHMR_ENV，改用已装好的 $legacy（复用现有环境：不重建、不降级 PyTorch）"
+      note "建议统一环境名：conda rename -n $legacy phmr（之后 video2robot.sh 无需 PHMR_ENV 覆盖）"
+      PHMR_ENV="$legacy"
+      break
+    elif env_exists "$legacy"; then
+      note "检测到旧环境 $legacy（依赖不完整，未复用）：conda rename -n $legacy $PHMR_ENV，或用 --phmr-env $legacy"
+    fi
+  done
+fi
+ok "PromptHMR 环境：$PHMR_ENV"
+
+# 现有环境信息（只读，不改动环境）：便于区分「原始实验环境」与「WSL 部署环境」的依赖版本。
+if [[ -n "$CONDA_BIN" ]] && env_exists "$PHMR_ENV"; then
+  phmr_info="$(run_in_env "$PHMR_ENV" -c 'import sys, torch; print("python %s · torch %s · cuda %s" % (sys.version.split()[0], torch.__version__, torch.version.cuda or "cpu"))' 2>/dev/null || echo '')"
+  if [[ -n "$phmr_info" ]]; then
+    ok "现有环境可用：$phmr_info"
+    phmr_tv_cur="$(run_in_env "$PHMR_ENV" -c 'import torch; print(torch.__version__.split("+")[0])' 2>/dev/null || echo '')"
+    if [[ -n "$phmr_tv_cur" && "$phmr_tv_cur" != "$PT_VERSION".* ]]; then
+      note "现有 torch $phmr_tv_cur 与 --pt-version $PT_VERSION 不同：按兼容复用，不重装、不降级 torch"
+    fi
+  fi
+fi
 
 ensure_env() {  # $1 = 环境名, $2 = Python 版本
   local env_name="$1" pyver="${2:-3.11}"
@@ -331,31 +365,38 @@ install_phmr_wheels() {  # $1 = python 版本（如 3.12）
 }
 
 # PromptHMR 环境的依赖清单与上游 scripts/install.sh 保持一致：
-# torch 2.6 / cu126 + requirements.txt + chumpy + 预编译 CUDA 轮子（data/wheels）。
-# 轮子缺失时才回退到源码编译 droidcalib。
+#   --pt-version 2.4（默认）→ Python 3.11 + torch 2.4.0+cu121 + cp311 预编译轮子（RTX 20/30/40 系）
+#   --pt-version 2.6        → Python 3.12 + torch 2.6.0+cu126 + cp312 预编译轮子
+# 预编译 CUDA 轮子（data/wheels）优先；只有轮子缺失时才回退到源码编译 droidcalib，
+# 正常流程不需要 nvcc、系统 CUDA Toolkit 或更换显卡驱动。
 provision_phmr_env() {
-  local pyver="3.12"
+  local pyver torch_ver tv_ver ta_ver cu_tag xformers_ver
+  case "$PT_VERSION" in
+    2.4) pyver=3.11; torch_ver=2.4.0; tv_ver=0.19.0; ta_ver=2.4.0; cu_tag=cu121; xformers_ver=0.0.27.post2 ;;
+    2.6) pyver=3.12; torch_ver=2.6.0; tv_ver=0.21.0; ta_ver=2.6.0; cu_tag=cu126; xformers_ver=0.0.29.post2 ;;
+    *)   die "不支持的 --pt-version：$PT_VERSION（仅 2.4 / 2.6）" ;;
+  esac
   ensure_env "$PHMR_ENV" "$pyver" || return 1
   env_exists "$PHMR_ENV" || return 1
 
 
   CURRENT_STEP="安装 PromptHMR 依赖"
-  printf '  %s·%s 安装 PyTorch 2.6 + cu126（首次约 2–3 GB，耗时较长）…\n' "$DIM" "$RESET"
+  printf '  %s·%s 安装 PyTorch %s + %s（首次约 2–3 GB，耗时较长）…\n' "$DIM" "$RESET" "$torch_ver" "$cu_tag"
   run_in_env "$PHMR_ENV" -m pip install --quiet --upgrade pip setuptools >/dev/null 2>&1 || true
   run_in_env "$PHMR_ENV" -m pip install --quiet \
-      torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 \
-      --index-url https://download.pytorch.org/whl/cu126 >/dev/null \
+      "torch==$torch_ver" "torchvision==$tv_ver" "torchaudio==$ta_ver" \
+      --index-url "https://download.pytorch.org/whl/$cu_tag" >/dev/null \
     || { issue "PyTorch 安装失败"; return 1; }
-  ok "PyTorch 2.6.0+cu126 已安装"
+  ok "PyTorch $torch_ver+$cu_tag 已安装"
 
   # DROID-SLAM 依赖：torch_scatter 必须与 torch 版本/ CUDA 轮子匹配
   CURRENT_STEP="安装 torch-scatter"
   run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter \
-      -f https://data.pyg.org/whl/torch-2.6.0+cu126.html >/dev/null 2>&1 \
+      -f "https://data.pyg.org/whl/torch-${torch_ver}+${cu_tag}.html" >/dev/null 2>&1 \
     || run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter >/dev/null 2>&1 \
     || warn "torch-scatter 安装失败（DROID-SLAM 相机标定将不可用）"
-  run_in_env "$PHMR_ENV" -m pip install --quiet -U xformers==0.0.29.post2 \
-      --index-url https://download.pytorch.org/whl/cu126 --no-deps >/dev/null 2>&1 \
+  run_in_env "$PHMR_ENV" -m pip install --quiet -U "xformers==$xformers_ver" \
+      --index-url "https://download.pytorch.org/whl/$cu_tag" --no-deps >/dev/null 2>&1 \
     || warn "xformers 安装失败（部分加速路径不可用）"
 
   CURRENT_STEP="安装 PromptHMR requirements"
@@ -412,28 +453,52 @@ if env_exists "$PHMR_ENV"; then
     issue "$PHMR_ENV 环境缺少 torch / prompt_hmr / torch_scatter / xformers"
   elif [[ "$DO_DEPS" -eq 1 ]]; then
     CURRENT_STEP="补齐 PromptHMR 依赖"
+    # 复用优先：现有环境只补缺失的包，绝不重装 / 降级 / 升级 torch，也不重建环境。
     phmr_tv="$(run_in_env "$PHMR_ENV" -c 'import torch;print(torch.__version__.split("+")[0])' 2>/dev/null || echo '')"
     phmr_cu="$(run_in_env "$PHMR_ENV" -c 'import torch;print((torch.version.cuda or "").replace(".",""))' 2>/dev/null || echo '')"
     if [[ -n "$phmr_tv" ]]; then
-      run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter \
-          -f "https://data.pyg.org/whl/torch-${phmr_tv}+cu${phmr_cu}.html" >/dev/null 2>&1 \
-        && ok "已补装 torch-scatter" \
-        || warn "torch-scatter 补装失败（可从上游 data/wheels 或 pyg 轮子源安装）"
-      if ! import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" xformers; then
-        run_in_env "$PHMR_ENV" -m pip install --quiet -U "xformers==0.0.29.post2" \
-            --index-url "https://download.pytorch.org/whl/cu${phmr_cu}" --no-deps >/dev/null 2>&1 \
-          && ok "已补装 xformers" \
-          || warn "xformers 补装失败（PromptHMR 模型导入会失败）"
+      if [[ -n "$phmr_cu" ]]; then
+        run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter \
+            -f "https://data.pyg.org/whl/torch-${phmr_tv}+cu${phmr_cu}.html" >/dev/null 2>&1 \
+          && ok "已补装 torch-scatter" \
+          || warn "torch-scatter 补装失败（可从上游 data/wheels 或 pyg 轮子源安装）"
+      else
+        run_in_env "$PHMR_ENV" -m pip install --quiet torch-scatter >/dev/null 2>&1 \
+          && ok "已补装 torch-scatter" \
+          || warn "torch-scatter 补装失败（可从上游 data/wheels 或 pyg 轮子源安装）"
       fi
+      if ! import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" xformers; then
+        # xformers 必须与 torch 主次版本匹配：2.4 → 0.0.27.post2，2.6 → 0.0.29.post2；
+        # 其它版本不钉版本号，交给 pip 选与当前 torch 匹配的轮子（不改动 torch）。
+        case "$phmr_tv" in
+          2.4.*) phmr_xf="0.0.27.post2" ;;
+          2.6.*) phmr_xf="0.0.29.post2" ;;
+          *)     phmr_xf="" ;;
+        esac
+        if [[ -n "$phmr_xf" && -n "$phmr_cu" ]]; then
+          run_in_env "$PHMR_ENV" -m pip install --quiet -U "xformers==$phmr_xf" \
+              --index-url "https://download.pytorch.org/whl/cu${phmr_cu}" --no-deps >/dev/null 2>&1 \
+            && ok "已补装 xformers $phmr_xf" \
+            || warn "xformers 补装失败（PromptHMR 模型导入会失败）"
+        else
+          run_in_env "$PHMR_ENV" -m pip install --quiet -U xformers --no-deps >/dev/null 2>&1 \
+            && ok "已补装 xformers（按 torch $phmr_tv 自动匹配）" \
+            || warn "xformers 补装失败（PromptHMR 模型导入会失败）"
+        fi
+      fi
+    else
+      note "环境 $PHMR_ENV 里没有可用的 torch，未做任何改动；请另建环境（--phmr-env 新名字），不要覆盖现有环境"
     fi
     if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers; then
       ok "PromptHMR 依赖已补齐"
       phmr_ready=1
     else
-      note "仍不完整；可执行 cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+      note "仍不完整；可另建环境：cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION --world-video=true"
+      note "（上游脚本会新建 phmr_pt$PT_VERSION，不会改动现有环境；装完 conda rename -n phmr_pt$PT_VERSION $PHMR_ENV）"
     fi
   fi
 else
+  # 只有在没有任何可用环境时才新建（上面的「复用优先」已经尝试过旧环境）。
   if [[ "$DO_DEPS" -eq 1 && "$USE_CONDA" -eq 1 && "$CHECK_ONLY" -eq 0 ]]; then
     provision_phmr_env || true
     if import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" torch prompt_hmr torch_scatter xformers; then
@@ -444,7 +509,8 @@ else
     fi
   else
     issue "PromptHMR 环境不存在：$PHMR_ENV"
-    note "创建方法：./install.sh（自动搭建）或 cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION"
+    note "创建方法：./install.sh（自动搭建），或 cd third_party/PromptHMR && bash scripts/install.sh --pt_version=$PT_VERSION --world-video=true"
+    note "上游脚本建的环境名是 phmr_pt$PT_VERSION，装完统一改名：conda rename -n phmr_pt$PT_VERSION $PHMR_ENV"
   fi
 fi
 
@@ -478,11 +544,11 @@ if [[ "$phmr_ready" -eq 1 ]]; then
     fi
     if [[ "$repaired" -eq 0 ]]; then
       issue "缺少 GPU 扩展 droid_backends_intr（DROID-SLAM 相机标定必需）"
+      note "优先用预编译轮子（无需 nvcc / 系统 CUDA Toolkit / 换驱动）："
+      note "  pip install third_party/PromptHMR/data/wheels/{lietorch,droid_backends_intr,detectron2,sam2}-*cp311*.whl"
+      note "  （轮子随 data/ 一起提供；可从已部署机器复制 data/，或用 --model-cache 复用）"
       if command -v nvcc >/dev/null 2>&1; then
-        note "有 nvcc，可编译：cd third_party/PromptHMR/pipeline/droidcalib && python setup.py install"
-      else
-        note "无 nvcc，无法源码编译：请用 --model-cache 指向含 data/wheels 的目录复用预编译轮子，"
-        note "或安装 CUDA toolkit 后重试（conda install -c nvidia cuda-toolkit）"
+        note "确有 nvcc 且版本与 torch 一致时才考虑源码编译：cd third_party/PromptHMR/pipeline/droidcalib && python setup.py install"
       fi
     fi
   fi
@@ -611,6 +677,7 @@ for rel in "${PHMR_WEIGHTS[@]}"; do
       missing_pretrain=1
       issue "下载失败：$rel（拿到的是 HTML 错误页，多为 Google Drive 配额限制）"
       note "手动下载后放到 third_party/PromptHMR/$rel，或用 --model-cache 指向已有的 data 目录"
+      note "整批重试：cd third_party/PromptHMR && bash scripts/fetch_data.sh（Google Drive 失败时升级 gdown 后重试）"
     fi
   else
     missing_pretrain=1
@@ -620,9 +687,16 @@ done
 [[ "$missing_pretrain" -eq 0 ]] && ok "PromptHMR 推理权重齐全"
 
 # 目录型权重（gdown 文件夹）缺失时给出确切命令
+missing_dir=0
 for rel in data/pretrain/phmr data/pretrain/phmr_vid data/pretrain/sam2_ckpts; do
-  [[ -d "$PROMPTHMR_DIR/$rel" ]] || issue "缺少权重目录：$rel"
+  if [[ ! -d "$PROMPTHMR_DIR/$rel" ]]; then
+    issue "缺少权重目录：$rel"
+    missing_dir=1
+  fi
 done
+if [[ "$missing_dir" -eq 1 ]]; then
+  note "目录型权重只能整批下载：cd third_party/PromptHMR && bash scripts/fetch_data.sh，或从已部署机器复制 data/"
+fi
 
 missing_body=0
 for rel in "${BODY_WEIGHTS[@]}"; do
@@ -642,6 +716,7 @@ done
 if [[ "$missing_body" -eq 1 ]]; then
   note "人体模型需注册下载：cd third_party/PromptHMR && bash scripts/fetch_smplx.sh"
   note "或用 --model-cache 指向已有 data 目录直接复用（不会重复下载）"
+  note "也可从已部署的机器整体复制：rsync -a 旧机器:/…/third_party/PromptHMR/data/ third_party/PromptHMR/data/"
 else
   ok "人体模型齐全"
 fi

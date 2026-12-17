@@ -65,25 +65,50 @@ video2robot/
 
 ## 3. 环境安装
 
+本工程已在**两个不同系统、相同配置**下跑通：原生 Ubuntu 22.04 与 WSL Ubuntu 22.04
+（RTX 4090、Python 3.11、PyTorch 2.4.0+cu121、Conda 环境 `phmr`）。两套环境的部署教程完全相同，
+按下面这一条路径安装即可。
+
+RTX 4090 **不要**使用 PromptHMR 的 `scripts/install_blackwell.sh`（它只面向 sm_120 / RTX 50 系）。
+
+> 机器上已经有可用的 `phmr` 环境时不必重装：`install.sh` 会直接复用它，
+> 不重装、不降级 torch，也不改驱动 / CUDA / 模型权重。
+
 ```bash
-git clone https://github.com/27daiwu/video2robot.git
-cd video2robot
-./install.sh
+git clone https://github.com/27daiwu/video2robot.git && cd video2robot
+./install.sh --skip-deps --skip-models        # 只做子模块 + 补丁（可重复执行）
+
+# 1) GMR（重定向）
+conda create -n gmr python=3.10 -y && conda activate gmr
+pip install -e third_party/GMR
+
+# 2) PromptHMR（姿态提取）：Python 3.11 + PyTorch 2.4.0+cu121 + 预编译扩展
+cd third_party/PromptHMR
+bash scripts/install.sh --pt_version=2.4 --world-video=true
+conda rename -n phmr_pt2.4 phmr               # 统一环境名为 phmr
+cd -
+
+# 3) 模型权重（见 3.3；已从旧机器复制 data/ 时可跳过）
+cd third_party/PromptHMR
+bash scripts/fetch_smplx.sh                   # SMPL-X / SMPL，需官网注册账号
+bash scripts/fetch_data.sh                    # PromptHMR 权重（Google Drive）
+cd -
+
+# 4) 自检 + 运行
+./install.sh --check
+./video2robot.sh /path/to/video.mp4
 ```
 
-一个脚本完成其余步骤：初始化子模块、应用补丁、安装 Conda 环境、只补下缺失的模型权重，最后做一次
-环境自检。脚本可重复执行，`git pull` 之后随时再跑一遍即可：
+第一步带 `--skip-deps --skip-models`，只处理代码与子模块，此时提示「环境 / 模型缺失」属正常；
+按 1–3 步做完后再跑第 4 步自检即为通过。
+
+不想手动建环境时直接 `./install.sh`：默认 `--pt-version 2.4`（Python 3.11 + torch 2.4.0+cu121），
+只补缺失的权重，结束时做一次自检。脚本可重复执行，`git pull` 之后随时再跑一遍。
 
 ```bash
 ./install.sh --check                       # 只体检，不改文件；有问题时退出码非 0
 ./install.sh --model-cache ~/models/data   # 复用已有模型，不会重复下载
 ./install.sh --skip-models --skip-deps     # 只处理代码与子模块
-```
-
-然后转换视频：
-
-```bash
-./video2robot.sh /path/to/video.mp4
 ```
 
 ### 3.1 子模块：官方上游 + 补丁
@@ -109,39 +134,79 @@ cd video2robot
 
 ### 3.2 Conda 环境
 
-`install.sh` 使用 `gmr` 与 `phmr` 两个环境；已存在的 `phmr_pt2.6` 或 `phmr` 会被自动选用，也可用
-`--gmr-env` / `--phmr-env` 指定（或在运行 `video2robot.sh` 前导出 `PHMR_ENV`）。
+两个环境，名字全仓库统一：`gmr`（Python 3.10）与 `phmr`（姿态提取）。`video2robot.sh`、
+`scripts/run_pipeline.py`、`web/tasks.py` 默认都用 `phmr`；需要别的名字时用 `--phmr-env` /
+`--gmr-env`，或运行前 `export PHMR_ENV=...`。
 
-想手动搭建：
-
-```bash
-# GMR（重定向）
-conda create -n gmr python=3.10 -y && conda activate gmr
-cd third_party/GMR && pip install -e .
-
-# PromptHMR（姿态提取）—— Blackwell（sm_120）：
-conda create -n phmr python=3.11 -y && conda activate phmr
-cd third_party/PromptHMR && bash scripts/install_blackwell.sh
-# 其它 GPU（Ampere、Hopper 等）：
-conda create -n phmr python=3.10 -y && conda activate phmr
-cd third_party/PromptHMR && bash scripts/install.sh --pt_version=2.6
-```
+- **复用优先，绝不降级**：`install.sh` 不会动已有的环境。`phmr` 存在且能导入
+  `torch / prompt_hmr / torch_scatter / xformers / droid_backends_intr` 时直接复用，并在自检里打印
+  实际的 python / torch / CUDA 版本；`phmr` 不存在但 `phmr_pt2.4` / `phmr_pt2.6` 已装好时同样复用它，
+  并提示 `conda rename` 统一名字（`video2robot.sh` 在未显式指定 `PHMR_ENV` 时也做同样的回退）。
+  **不会为了对齐 `--pt-version` 而降级或重装 PyTorch**；依赖不全时只补缺失的包，torch 始终不动；
+  只有完全没有可用环境时才新建。
+- **优先用预编译扩展**：`data/wheels/` 里的 `lietorch` / `droid_backends_intr` / `detectron2` /
+  `sam2`（cp311）由 `--world-video=true` 或手动 `pip install` 装入。因此**不需要编译 lietorch、
+  不需要升级系统 CUDA Toolkit、也不需要更换显卡驱动**——机器上没有 `nvcc` 也能跑；WSL 下驱动来自
+  Windows 宿主，`nvidia-smi` 正常即可。
+- 其它 GPU：只有 RTX 50 系（sm_120）才用 `scripts/install_blackwell.sh`；`--pt_version=2.6`
+  对应 Python 3.12 + torch 2.6.0+cu126 与 cp312 轮子。
+- **兼容性**：已在原生 Ubuntu 22.04 与 WSL Ubuntu 22.04 两套系统上以**相同配置**（Python 3.11 +
+  torch 2.4.0+cu121 + cp311 预编译扩展）跑通，部署步骤完全相同。依赖侧同样已核对：cu121 索引提供
+  torch 2.4.0 / torchvision 0.19.0 / torchaudio 2.4.0 / xformers 0.0.27.post2 的 cp311 轮子，
+  `data.pyg.org` 提供 torch_scatter 2.1.2+pt24cu121，仓库内 cp311 预编译扩展齐备；本仓库补丁不改动
+  torch 相关 API，`requirements.txt` 也没有钉 torch——若它把 torch 升走了，按第 10 节装回
+  2.4.0+cu121。
 
 含机器人资产的完整说明：[GMR README](third_party/GMR/README.md)、
 [PromptHMR README](third_party/PromptHMR/README.md)。
 
 ### 3.3 模型权重
 
-权重**不纳入 Git**，位于 `third_party/PromptHMR/data/`（11 GB 以上），`install.sh` 只下载缺失的部分。
-已有副本时把它指向该 `data/` 目录即可——命中的文件以硬链接复用，不重复下载、不额外占空间：
+权重**不纳入 Git**，全部位于 `third_party/PromptHMR/data/`（约 11 GB）。三种获取方式：
 
-```bash
-./install.sh --model-cache /另一个/PromptHMR/data
-```
+1. **从已部署的机器复制**（最省事，权重与 `data/wheels/` 预编译轮子一起复用）：
 
-SMPL-X / SMPL 人体模型需在 MPI 官网注册后下载，无法自动获取：可执行
-`cd third_party/PromptHMR && bash scripts/fetch_smplx.sh`，或把 `SMPLX_MODELS_ROOT` 指向含
-`SMPLX_NEUTRAL.npz` 的目录，由 `install.sh` 软链到 `third_party/GMR/assets/body_models/smplx`。
+   ```bash
+   rsync -a --info=progress2 用户@旧机器:/path/video2robot/third_party/PromptHMR/data/ third_party/PromptHMR/data/
+   cp -a /mnt/备份/PromptHMR/data/. third_party/PromptHMR/data/      # 本机 / 移动硬盘
+   ./install.sh --model-cache /mnt/备份/PromptHMR/data               # 或让 install.sh 硬链接复用
+   ```
+
+2. **脚本下载**（在 `third_party/PromptHMR` 下执行）：
+
+   ```bash
+   bash scripts/fetch_smplx.sh    # SMPL-X / SMPL 人体模型
+   bash scripts/fetch_data.sh     # PromptHMR 权重（Google Drive + SAM）
+   ```
+
+   `fetch_smplx.sh` 需要先在 <https://smpl-x.is.tue.mpg.de> 与 <https://smpl.is.tue.mpg.de>
+   注册并通过邮件确认，脚本会交互式询问用户名 / 密码，末尾再用 gdown 补 `smplx2smpl.pkl` 等文件。
+   Google Drive 下载失败见第 10 节。
+
+3. **只补缺失项**：`./install.sh` 会逐个核对，只下载缺的权重。
+
+复制来的 `data/body_models/smplx/SMPLX_NEUTRAL.npz` 若是断链（软链指向旧机器路径），重跑
+`fetch_smplx.sh`，或把 `SMPLX_MODELS_ROOT` 指向含该文件的目录，由 `install.sh` 重建
+`third_party/GMR/assets/body_models/smplx` 软链。
+
+必要文件清单（相对 `third_party/PromptHMR/`，`./install.sh --check` 逐项核对）：
+
+| 路径 | 说明 |
+|---|---|
+| `data/pretrain/phmr/checkpoint.ckpt`、`config.yaml` | PromptHMR 主权重 |
+| `data/pretrain/phmr_vid/prhmr_release_002.ckpt`、`.yaml` | 视频头 |
+| `data/pretrain/camcalib_sa_biased_l2.ckpt` | 相机标定，缺失会在推理时报错 |
+| `data/pretrain/droidcalib.pth` | DROID-SLAM |
+| `data/pretrain/vitpose-h-coco_25.pth` | ViTPose 2D 关键点 |
+| `data/pretrain/sam_vit_h_4b8939.pth` | SAM |
+| `data/pretrain/sam2_ckpts/sam2_hiera_tiny.pt`、`keypoint_rcnn_5ad38f.pkl` | SAM2 跟踪 / 检测 |
+| `data/body_models/smplx/SMPLX_NEUTRAL.npz` | SMPL-X（需注册；GMR 也用它） |
+| `data/body_models/smplx/SMPLX_neutral_array_f32_slim.npz` | SMPL-X 精简版 |
+| `data/body_models/smpl/SMPL_NEUTRAL.pkl` | SMPL（需注册） |
+| `data/body_models/smplx2smpl.pkl`、`smplx2smpl_joints.npy`、`J_regressor_h36m.npy`、`smpl_mean_params.npz` | 转换辅助文件 |
+| `data/wheels/*cp311*.whl` | 预编译扩展：lietorch / droid_backends_intr / detectron2 / sam2 |
+
+GMR 侧还需要 `third_party/GMR/assets/body_models/smplx/SMPLX_NEUTRAL.npz`，`install.sh` 会自动软链到上面的目录。
 
 ### 3.4 API Key（只在 prompt 生成视频时需要）
 
@@ -160,13 +225,31 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 | 环境变量 | 默认值 | 含义 |
 |---|---|---|
 | `VIDEO2ROBOT_DATA_ROOT` | `$HOME/motion_datasets/video` | 项目目录所在位置，一个视频一个目录 |
-| `PHMR_ENV` | `phmr_pt2.6` | PromptHMR 姿态提取所用的 Conda 环境名 |
+| `PHMR_ENV` | `phmr` | PromptHMR 姿态提取所用的 Conda 环境名 |
 | `GMR_ENV` | `gmr` | GMR 重定向所用的 Conda 环境名 |
 | `PARTYMIMIC_ROOT` | 与本仓库同级的 `PartyMimic` 目录 | PartyMimic 仓库路径；只有可选的原生加载器校验（`verify`，以及 `generate`/`crop` 之后的检查）会用到它。checkout 在别处时覆盖它；不可用时校验会跳过并给出警告。 |
 | `PARTYMIMIC_G1_XML` | PartyMimic 环境内的 30 刚体 G1 MJCF | 覆盖前向运动学使用的 MuJoCo 模型（仅在自动查找失败时需要） |
 | `SUPERMIMIC_ROOT` | — | 仅旧版 `--format supermimic` 输出需要，指向一个 SuperMimic checkout；其它流程不用。 |
 
 默认数据根目录与 PartyMimic 的数据集根目录相同，因此这里产出的动作片段可以直接用舞蹈名在 PartyMimic 中使用。
+
+### 3.6 最简验证
+
+```bash
+./install.sh --check     # 子模块、补丁、两个 Conda 环境、全部模型权重一次性核对
+```
+
+只想确认 PromptHMR 环境与 GPU 可用时：
+
+```bash
+cd third_party/PromptHMR && conda run -n phmr python -c \
+  "import torch, torch_scatter, xformers, lietorch, droid_backends_intr, prompt_hmr; \
+   print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+输出形如 `2.4.0+cu121 12.1 True` 即表示环境就绪（原生 Ubuntu 与 WSL 两套系统都一样）。
+机器上原本就装有别的 torch 版本时，`install.sh` 会复用该环境并在自检里打印实际版本，同样可用。
+报错时见第 10 节。
 
 ## 4. 快速开始
 
@@ -369,3 +452,20 @@ cd ../PartyMimic && ./partymimic.sh run input --use crop --name input_intro
 | SMPL-X 人体模型 | 原作者自有许可；本仓库不分发 |
 
 > 端到端使用本仓库就意味着使用 PromptHMR，因此整条链路都受 PromptHMR 的**仅限非商业科研用途**限制，尽管核心代码是 MIT。商业使用需向 PromptHMR 作者（以及 SMPL-X 权利方）取得授权。
+
+## 10. 常见故障
+
+安装与运行中最常遇到的问题，按报错信息查表；`./install.sh --check` 会先告诉你缺什么。
+
+| 现象 / 报错 | 原因 | 处理 |
+|---|---|---|
+| `ImportError: libcudnn*.so.*: cannot open shared object file` | cuDNN 缺失：torch 轮子自带的 `nvidia-cudnn-cu12` 没装全，或 `LD_LIBRARY_PATH` 指向没有 cuDNN 的系统 CUDA 目录 | 先 `unset LD_LIBRARY_PATH`（或去掉 `/usr/local/cuda*/lib64`）重试；仍报错则 `pip install nvidia-cudnn-cu12`，或按 cu121 索引重装 torch 把依赖拉齐 |
+| `ImportError: libcusparseLt.so.0: cannot open shared object file` | cuSPARSELt 缺失（torch 2.4.0+cu121 的依赖，安装时被跳过） | `pip install nvidia-cusparselt-cu12`（不要用 apt 的系统包）；或重装 torch 把依赖拉齐 |
+| `The detected CUDA version (x.y) mismatches the version that was used to compile PyTorch (z.w)` | 用系统 `nvcc` 编译扩展时，CUDA 版本与 torch 不一致 | 不要编译，直接装预编译轮子：`pip install third_party/PromptHMR/data/wheels/*cp311*.whl`。本流程不需要升级系统 CUDA Toolkit，也不需要换显卡驱动 |
+| `EnvironmentNameNotFound: Could not find conda environment: phmr` | 环境名不统一：上游脚本建的是 `phmr_pt2.4` | `conda env list` 确认后 `conda rename -n phmr_pt2.4 phmr`；或临时 `PHMR_ENV=phmr_pt2.4 ./video2robot.sh …`（未显式指定时，`install.sh` 与 `video2robot.sh` 会自动复用已存在的 `phmr_pt*`） |
+| `conda: command not found` | 非交互 shell 没有加载 conda | `source ~/miniconda3/etc/profile.d/conda.sh`（或 `conda init bash`）后重试 |
+| `FileNotFoundError: data/pretrain/…` 或 `SMPLX_NEUTRAL.npz` 缺失 | 权重没下全，或复制来的软链指向旧机器路径 | `./install.sh --check` 列出缺哪个；用 `fetch_data.sh` / `fetch_smplx.sh` 补齐，或从已部署机器复制 `data/`，或 `./install.sh --model-cache <data 目录>` |
+| gdown 报「无法取得公开链接 / 配额超限」，或下到的是 HTML 页面 | Google Drive 限流 | `pip install -U gdown` 后重跑 `fetch_data.sh`；或浏览器下载后放到对应路径；或从已部署机器复制 `data/`。`install.sh` 会识别并删除 HTML 坏文件 |
+| 「缺少 GPU 扩展 droid_backends_intr」 | 预编译轮子没装上 | `pip install third_party/PromptHMR/data/wheels/droid_backends_intr-0.3-*cp311*.whl`（lietorch / detectron2 / sam2 同理），无需 nvcc |
+| 装完 `requirements.txt` 后 torch 版本不是 2.4.0+cu121 | 某个依赖把 torch 升 / 降了 | 装回：`pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121`，再 `pip install -U xformers==0.0.27.post2 --index-url https://download.pytorch.org/whl/cu121 --no-deps` |
+| 已有 `phmr` 的 torch 与教程版本不同（例如更高版本） | 机器上原本装过别的版本 | 不用处理：`install.sh` 按兼容复用，不降级、不重装。需要严格按教程版本复现时另建环境（`--phmr-env 新名字`） |
