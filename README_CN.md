@@ -478,3 +478,44 @@ cd ../PartyMimic && ./partymimic.sh run input --use crop --name input_intro
 | 「缺少 GPU 扩展 droid_backends_intr」 | 预编译轮子没装上 | `pip install third_party/PromptHMR/data/wheels/droid_backends_intr-0.3-*cp311*.whl`（lietorch / detectron2 / sam2 同理），无需 nvcc |
 | 装完 `requirements.txt` 后 torch 版本不是 2.4.0+cu121 | 某个依赖把 torch 升 / 降了 | 装回：`pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121`，再 `pip install -U xformers==0.0.27.post2 --index-url https://download.pytorch.org/whl/cu121 --no-deps` |
 | 已有 `phmr` 的 torch 与教程版本不同（例如更高版本） | 机器上原本装过别的版本 | 不用处理：`install.sh` 按兼容复用，不降级、不重装。需要严格按教程版本复现时另建环境（`--phmr-env 新名字`） |
+### WSL 下 Tkinter 播放器中文乱码 / 方块
+
+MuJoCo 播放器或剪辑器的中文显示成 `□□□` 或乱码时，请分别核对下面 **三项**。缺字体和 locale 不是
+UTF-8 是两个不同的问题：只安装中文字体，不能修复 Tcl 编码导致的乱码。
+
+1. **Tcl/Tk 存在，且系统编码是 UTF-8。** Tk 控件通过 Tcl 接收文本，它的编码独立于 Python 的标准输出
+   编码。用播放器实际使用的解释器检查：
+
+   ```bash
+   conda run -n gmr python -c 'import tkinter; print(tkinter.Tcl().eval("encoding system"))'
+   ```
+
+   输出必须是 `utf-8`。如果输出 `iso8859-1` 等旧编码，说明当前 shell 的 locale 不是 UTF-8 —— 即使
+   已经安装中文字体，Tk 仍会显示乱码。先修正 locale，然后**重开终端**让播放器继承新的环境变量：
+
+   ```bash
+   locale -a | grep -iE 'zh_CN\.utf-?8|en_US\.utf-?8'
+   sudo locale-gen zh_CN.UTF-8
+   echo 'export LANG=zh_CN.UTF-8' >> ~/.bashrc
+   echo 'export LC_ALL=zh_CN.UTF-8' >> ~/.bashrc
+   ```
+
+   （用 `en_US.UTF-8` 也可以，关键是 UTF-8。）`./install.sh --check` 会在当前 locale 非 UTF-8 时报告问题。
+
+2. **已安装中文字体。** 如果文字顺序正常、只是中文变成空方块，说明编码没有问题，是字体缺失：
+
+   ```bash
+   fc-list :lang=zh | head
+   sudo apt-get install -y fonts-noto-cjk fontconfig && fc-cache -f
+   ```
+
+3. **GMR 环境里有 Tcl/Tk 绑定。** 出现 `ModuleNotFoundError: No module named '_tkinter'` 说明该 Python
+   环境缺少 Tk：
+
+   ```bash
+   conda install -y --no-update-deps -n gmr tk
+   ```
+
+`./install.sh` 会检查这三项：报告当前 locale；在 `gmr` 环境缺少 Tk 时尝试安装 `tk`；当前用户可非交互
+提权时用 `apt-get` 自动安装 `fontconfig` 与 `fonts-noto-cjk`。它无法修改已经打开的 shell 的 locale；
+若自检提示 locale 非 UTF-8，请按上面的命令设置并重开终端。

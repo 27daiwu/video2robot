@@ -451,6 +451,59 @@ else
   issue "GMR 环境不存在：$GMR_ENV"
 fi
 
+# ---- Tkinter / 中文字体 / UTF-8 locale（MuJoCo 播放器与剪辑器）
+if env_exists "$GMR_ENV"; then
+  if import_ok "$GMR_ENV" "$GMR_DIR" tkinter; then
+    ok "Tkinter 可用（${GMR_ENV} 环境）"
+  else
+    if [[ "$DO_DEPS" -eq 1 && "$CHECK_ONLY" -eq 0 && "$USE_CONDA" -eq 1 && -n "$CONDA_BIN" ]]; then
+      CURRENT_STEP="安装 Tkinter（$GMR_ENV）"
+      # 只补 tk，避免为了播放器改动 torch / Python 版本。
+      "$CONDA_BIN" install -y --no-update-deps -n "$GMR_ENV" tk >/dev/null 2>&1 || true
+    fi
+    if import_ok "$GMR_ENV" "$GMR_DIR" tkinter; then
+      ok "Tkinter 已安装（${GMR_ENV} 环境）"
+    else
+      issue "缺少 Tkinter（${GMR_ENV} 环境）：播放器/剪辑器无法打开"
+      note "修复：conda install -y --no-update-deps -n $GMR_ENV tk"
+    fi
+  fi
+fi
+
+# Tk 的中文显示取决于当前 shell 的 UTF-8 locale；缺字体和编码不是同一个原因。
+tk_locale="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+if [[ "${tk_locale^^}" == *UTF-8* || "${tk_locale^^}" == *UTF8* ]]; then
+  ok "locale：${tk_locale}（UTF-8）"
+else
+  issue "当前 locale 非 UTF-8（${tk_locale:-未设置}），MuJoCo 播放器的 Tk 中文可能乱码"
+  note "设置后重开终端：sudo locale-gen zh_CN.UTF-8; 在 ~/.bashrc 中加入 export LANG=zh_CN.UTF-8 与 export LC_ALL=zh_CN.UTF-8"
+fi
+
+# apt 安装中文字体：仅在缺少字体、且当前用户可无密码提权时自动执行。
+apt_install_fonts() {
+  command -v apt-get >/dev/null 2>&1 || return 1
+  local sudo_cmd=()
+  if [[ "$EUID" -ne 0 ]]; then
+    command -v sudo >/dev/null 2>&1 || return 1
+    sudo -n true 2>/dev/null || return 1
+    sudo_cmd=(sudo -n)
+  fi
+  "${sudo_cmd[@]}" apt-get install -y fonts-noto-cjk fontconfig >/dev/null 2>&1
+}
+if command -v fc-list >/dev/null 2>&1 && fc-list :lang=zh family 2>/dev/null | grep -q .; then
+  ok "中文字体可用（fc-list :lang=zh 有结果）"
+else
+  if [[ "$DO_DEPS" -eq 1 && "$CHECK_ONLY" -eq 0 ]] && apt_install_fonts; then
+    command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+  fi
+  if command -v fc-list >/dev/null 2>&1 && fc-list :lang=zh family 2>/dev/null | grep -q .; then
+    ok "中文字体已安装"
+  else
+    issue "缺少 fontconfig 或中文字体：Tk 播放器中文会显示方块"
+    note "修复：sudo apt-get install -y fonts-noto-cjk fontconfig && fc-cache -f"
+  fi
+fi
+
 # ---- PromptHMR
 phmr_ready=0
 if env_exists "$PHMR_ENV"; then

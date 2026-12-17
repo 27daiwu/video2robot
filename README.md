@@ -494,3 +494,49 @@ message; `./install.sh --check` tells you what is missing before you get here.
 | "missing GPU extension droid_backends_intr" | the prebuilt wheel was not installed | `pip install third_party/PromptHMR/data/wheels/droid_backends_intr-0.3-*cp311*.whl` (same for lietorch / detectron2 / sam2); no `nvcc` needed |
 | torch is no longer 2.4.0+cu121 after `requirements.txt` | some dependency moved torch up or down | Restore it: `pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121`, then `pip install -U xformers==0.0.27.post2 --index-url https://download.pytorch.org/whl/cu121 --no-deps` |
 | the existing `phmr` has a torch version different from the tutorial (e.g. a newer one) | the machine already had another version installed | Nothing to do: `install.sh` reuses it as compatible and never downgrades or reinstalls. Create a separate environment (`--phmr-env <new name>`) only if you want to reproduce the tutorial version exactly |
+### Tkinter Chinese text in WSL (boxes / garbled labels)
+
+If the MuJoCo player or cropper shows `□□□` or garbled Chinese, check **all three** dependencies below.
+Missing fonts and a non-UTF-8 locale are different problems: installing fonts alone will not fix
+mojibake caused by the Tcl encoding.
+
+1. **Tcl/Tk is present and its system encoding is UTF-8.** The Tk widgets receive text through Tcl, so
+   their encoding matters independently of Python's stdout encoding. Run the player's own interpreter:
+
+   ```bash
+   conda run -n gmr python -c 'import tkinter; print(tkinter.Tcl().eval("encoding system"))'
+   ```
+
+   It must print `utf-8`. If it prints `iso8859-1` (or another legacy encoding), the shell locale is
+   not UTF-8 — Tk will produce garbled text even when a CJK font is installed. Check and fix the
+   locale, then reopen the terminal so the player inherits it:
+
+   ```bash
+   locale -a | grep -iE 'zh_CN\.utf-?8|en_US\.utf-?8'
+   sudo locale-gen zh_CN.UTF-8
+   echo 'export LANG=zh_CN.UTF-8' >> ~/.bashrc
+   echo 'export LC_ALL=zh_CN.UTF-8' >> ~/.bashrc
+   ```
+
+   (`en_US.UTF-8` works too; what matters is that the locale is UTF-8.) `./install.sh --check` reports
+   the active locale as a problem when it is not UTF-8.
+
+2. **A CJK font is installed.** If Chinese renders as empty boxes while the text is otherwise in order,
+   the encoding is fine and the font is missing:
+
+   ```bash
+   fc-list :lang=zh | head
+   sudo apt-get install -y fonts-noto-cjk fontconfig && fc-cache -f
+   ```
+
+3. **Tcl/Tk bindings exist in the GMR environment.** `ModuleNotFoundError: No module named '_tkinter'`
+   means the Python environment has no Tk wrapper:
+
+   ```bash
+   conda install -y --no-update-deps -n gmr tk
+   ```
+
+`./install.sh` checks these three items: it reports the active locale, installs `tk` into the `gmr`
+environment when missing, and installs `fontconfig` + `fonts-noto-cjk` with `apt-get` when the current
+user can do so non-interactively. It cannot change the locale of your already-open shell; use the
+commands above and reopen the terminal if the check reports a non-UTF-8 locale.
