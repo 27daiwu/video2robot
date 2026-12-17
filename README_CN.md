@@ -55,6 +55,7 @@ video2robot/
 │   └── robot/partymimic_motion.py  # PKL -> PartyMimic NPZ、裁剪、校验
 ├── scripts/                # 命令行脚本（run_pipeline、generate_video、extract_pose、
 │                           #  convert_to_robot、visualize、partymimic_player、verify_*）
+├── assets/g1/              # install.sh 获取的 G1 MuJoCo 模型（固定 mjlab v1.6.0；Git 只跟踪 manifest.txt）
 ├── configs/default.yaml    # Veo / 姿态 / 重定向默认配置
 ├── data/                   # 示例项目（大文件已被 git 忽略）
 ├── web/                    # FastAPI + viser Web UI
@@ -103,7 +104,9 @@ cd -
 按 1–3 步做完后再跑第 4 步自检即为通过。
 
 不想手动建环境时直接 `./install.sh`：默认 `--pt-version 2.4`（Python 3.11 + torch 2.4.0+cu121），
-只补缺失的权重，结束时做一次自检。脚本可重复执行，`git pull` 之后随时再跑一遍。
+只补缺失的权重和固定版本的 G1 MuJoCo 模型（下载到 `assets/g1/`），结束时做一次自检 —— 其中包含
+G1 模型的加载校验，模型缺失或损坏会在安装阶段就报出来，而不是等到视频推理结束后才发现。脚本可重复
+执行，`git pull` 之后随时再跑一遍。
 
 ```bash
 ./install.sh --check                       # 只体检，不改文件；有问题时退出码非 0
@@ -208,6 +211,12 @@ cd -
 
 GMR 侧还需要 `third_party/GMR/assets/body_models/smplx/SMPLX_NEUTRAL.npz`，`install.sh` 会自动软链到上面的目录。
 
+PKL → NPZ 转换与播放器使用的 G1 MuJoCo 模型由 `install.sh` **纳入本工程**，不再依赖其它 checkout：
+`assets/g1/g1.xml` 及其引用的 35 个 STL 网格，固定到 **mjlab v1.6.0**（即 PartyMimic 的 `g1mj` 训练
+所用模型的同一份文件，29 自由度关节名称、顺序与运动学结构一致）。只下载 `assets/g1/manifest.txt`
+列出的文件，逐个校验 SHA-256，并在安装时用 `scripts/check_g1_model.py` 加载校验。模型文件不纳入 Git。
+转换不再要求存在 PartyMimic 仓库或其虚拟环境；仅当该环境存在时才额外调用其原生加载器校验生成的 NPZ。
+
 ### 3.4 API Key（只在 prompt 生成视频时需要）
 
 ```bash
@@ -228,7 +237,7 @@ echo "OPENAI_API_KEY=..." >> .env     # Sora
 | `PHMR_ENV` | `phmr` | PromptHMR 姿态提取所用的 Conda 环境名 |
 | `GMR_ENV` | `gmr` | GMR 重定向所用的 Conda 环境名 |
 | `PARTYMIMIC_ROOT` | 与本仓库同级的 `PartyMimic` 目录 | PartyMimic 仓库路径；只有可选的原生加载器校验（`verify`，以及 `generate`/`crop` 之后的检查）会用到它。checkout 在别处时覆盖它；不可用时校验会跳过并给出警告。 |
-| `PARTYMIMIC_G1_XML` | PartyMimic 环境内的 30 刚体 G1 MJCF | 覆盖前向运动学使用的 MuJoCo 模型（仅在自动查找失败时需要） |
+| `PARTYMIMIC_G1_XML` | `assets/g1/g1.xml`（由 `install.sh` 获取，固定 mjlab v1.6.0） | 可选覆盖前向运动学使用的 MuJoCo 模型；不设置即使用工程自带模型 |
 | `SUPERMIMIC_ROOT` | — | 仅旧版 `--format supermimic` 输出需要，指向一个 SuperMimic checkout；其它流程不用。 |
 
 默认数据根目录与 PartyMimic 的数据集根目录相同，因此这里产出的动作片段可以直接用舞蹈名在 PartyMimic 中使用。

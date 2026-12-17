@@ -70,5 +70,9 @@ output/
 results/
 checkpoints/
 
+# G1 MuJoCo model resources: fetched by install.sh (pinned to mjlab v1.6.0); only the checksum manifest is tracked
+assets/g1/g1.xml
+assets/g1/assets/
+
 
 run_server.py

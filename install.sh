@@ -93,6 +93,13 @@ PATCH_DIR="$SCRIPT_DIR/patches"
 PROMPTHMR_DIR="$SCRIPT_DIR/third_party/PromptHMR"
 GMR_DIR="$SCRIPT_DIR/third_party/GMR"
 
+# G1 MuJoCo 模型（视频转换的最后一步和播放器都要用）：固定到 PartyMimic 训练所用 mjlab v1.6.0 的
+# 同一份 MJCF + 网格，只下载 g1.xml 及其引用的文件。模型不进 Git，由本脚本获取到 assets/g1/。
+G1_DIR="$SCRIPT_DIR/assets/g1"
+G1_XML="$G1_DIR/g1.xml"
+G1_MANIFEST="$G1_DIR/manifest.txt"
+G1_UPSTREAM_BASE="https://raw.githubusercontent.com/mujocolab/mjlab/v1.6.0/src/mjlab/asset_zoo/robots/unitree_g1/xmls"
+
 ISSUES=()       # 自检发现的问题（致命）
 NOTES=()        # 提示信息（非致命）
 issue() { ISSUES+=("$*"); }
@@ -140,9 +147,10 @@ run_in_env_at() {  # $1 = 环境名, $2 = 工作目录, 其余 = 命令
 }
 
 # ---------------------------------------------------------------- 1. 预检
-step "1/6 预检"
+step "1/7 预检"
 command -v git >/dev/null 2>&1 || die "未找到 git"
 ok "git $(git --version | awk '{print $3}')"
+command -v curl >/dev/null 2>&1 || die "未找到 curl（获取 G1 模型资源与权重需要）"
 
 [[ -f "$SCRIPT_DIR/video2robot.sh" ]] || die "当前目录不像 video2robot 仓库根目录：$SCRIPT_DIR"
 
@@ -161,7 +169,7 @@ fi
 
 
 # ---------------------------------------------------------------- 2. 子模块
-step "2/6 子模块（官方上游 + 补丁）"
+step "2/7 子模块（官方上游 + 补丁）"
 
 if [[ "$CHECK_ONLY" -eq 0 ]]; then
   # 老 clone 里 .gitmodules 曾指向 Fork：先同步 URL，再更新。
@@ -201,7 +209,7 @@ submodule_ok third_party/GMR || true
 submodule_ok third_party/PromptHMR || true
 
 # ---------------------------------------------------------------- 3. 补丁
-step "3/6 补丁应用"
+step "3/7 补丁应用"
 
 [[ -f "$PATCH_DIR/series" ]] || die "缺少补丁清单：$PATCH_DIR/series"
 
@@ -256,7 +264,7 @@ if [[ -d "$PROMPTHMR_DIR/.git" || -e "$PROMPTHMR_DIR/.git" ]]; then
 fi
 
 # ---------------------------------------------------------------- 4. 依赖
-step "4/6 Python 依赖"
+step "4/7 Python 依赖"
 
 # 环境名：默认 phmr（与 video2robot.sh / scripts/run_pipeline.py / web/tasks.py 的默认值一致）；
 # 显式 --phmr-env 优先。phmr 不存在但已有可用的旧环境 phmr_pt* 时直接复用它（见下方「复用优先」），
@@ -423,10 +431,10 @@ provision_phmr_env() {
 
 # ---- GMR
 if env_exists "$GMR_ENV"; then
-  if import_ok "$GMR_ENV" "$GMR_DIR" general_motion_retargeting; then
-    ok "GMR 已安装（general_motion_retargeting 可导入）"
+  if import_ok "$GMR_ENV" "$GMR_DIR" general_motion_retargeting mujoco numpy; then
+    ok "GMR 已安装（general_motion_retargeting / mujoco 可导入）"
   elif [[ "$CHECK_ONLY" -eq 1 ]]; then
-    issue "$GMR_ENV 环境里无法导入 general_motion_retargeting"
+    issue "$GMR_ENV 环境里无法导入 general_motion_retargeting / mujoco"
   elif [[ "$DO_DEPS" -eq 1 ]]; then
     CURRENT_STEP="安装 GMR 依赖"
     run_in_env "$GMR_ENV" -m pip install -e "$GMR_DIR" >/dev/null \
@@ -554,8 +562,80 @@ if [[ "$phmr_ready" -eq 1 ]]; then
   fi
 fi
 
-# ---------------------------------------------------------------- 5. 模型
-step "5/6 模型权重（不纳入 Git）"
+# ---------------------------------------------------------------- 5. G1 模型资源
+step "5/7 G1 模型资源（固定 mjlab v1.6.0，不纳入 Git）"
+
+[[ -f "$G1_MANIFEST" ]] || die "缺少 G1 模型清单：$G1_MANIFEST"
+
+# 只取清单里列出的 g1.xml 及它引用的 STL，逐个核对 SHA-256；已有且一致的文件不重新下载。
+g1_file_ok() {  # $1 = sha256, $2 = 相对 assets/g1 的路径
+  local f="$G1_DIR/$2"
+  [[ -f "$f" ]] || return 1
+  [[ "$(sha256sum -- "$f" 2>/dev/null | awk '{print $1}')" == "$1" ]]
+}
+
+g1_missing=()
+while read -r want rel || [[ -n "${want:-}" ]]; do
+  [[ -z "${want:-}" || "$want" == \#* ]] && continue
+  g1_file_ok "$want" "$rel" || g1_missing+=("$want $rel")
+done < "$G1_MANIFEST"
+
+if [[ "${#g1_missing[@]}" -eq 0 ]]; then
+  ok "G1 模型资源齐全（g1.xml + 引用网格，SHA-256 与固定清单一致）"
+elif [[ "$DO_MODELS" -eq 1 && "$CHECK_ONLY" -eq 0 ]]; then
+  CURRENT_STEP="下载 G1 模型资源"
+  mkdir -p -- "$G1_DIR/assets"
+  g1_curl_failed=0
+  for item in "${g1_missing[@]}"; do
+    want="${item%% *}"; rel="${item#* }"
+    mkdir -p -- "$(dirname -- "$G1_DIR/$rel")"
+    if ! curl -fsSL --retry 3 --connect-timeout 20 "$G1_UPSTREAM_BASE/$rel" -o "$G1_DIR/$rel"; then
+      warn "下载失败：$G1_UPSTREAM_BASE/$rel"
+      g1_curl_failed=1
+      continue
+    fi
+    if [[ "$(sha256sum -- "$G1_DIR/$rel" | awk '{print $1}')" != "$want" ]]; then
+      warn "SHA-256 不匹配，删除：$rel"
+      rm -f -- "$G1_DIR/$rel"
+      g1_curl_failed=1
+    fi
+  done
+  if [[ "$g1_curl_failed" -eq 0 ]]; then
+    ok "G1 模型资源已下载：$G1_DIR"
+  else
+    issue "G1 模型资源下载不完整（来源：$G1_UPSTREAM_BASE）"
+    note "网络可用时重新运行 ./install.sh；也可从已部署机器复制 assets/g1/ 整个目录"
+  fi
+else
+  issue "缺少 G1 模型资源（${#g1_missing[@]} 个文件）：运行 ./install.sh 获取，模型将下载到 $G1_DIR"
+fi
+
+# 安装阶段就加载校验，避免等到视频推理结束后才发现模型不可用。
+g1_verifier=""
+if env_exists "$GMR_ENV" && import_ok "$GMR_ENV" "$GMR_DIR" mujoco numpy; then
+  g1_verifier="$GMR_ENV"
+elif env_exists "$PHMR_ENV" && import_ok "$PHMR_ENV" "$PROMPTHMR_DIR" mujoco numpy; then
+  g1_verifier="$PHMR_ENV"
+fi
+if [[ -n "$g1_verifier" ]]; then
+  if [[ "$g1_verifier" == "$GMR_ENV" ]]; then
+    g1_check_cmd=(run_in_env_at "$GMR_ENV" "$GMR_DIR" "$SCRIPT_DIR/scripts/check_g1_model.py" --xml "$G1_XML")
+  else
+    g1_check_cmd=(run_in_env_at "$PHMR_ENV" "$PROMPTHMR_DIR" "$SCRIPT_DIR/scripts/check_g1_model.py" --xml "$G1_XML")
+  fi
+  if "${g1_check_cmd[@]}" >/dev/null 2>&1; then
+    ok "G1 模型可正常加载（29 DoF，30 刚体，关节顺序与 PartyMimic 一致）"
+  elif [[ "$CHECK_ONLY" -eq 0 ]]; then
+    issue "G1 模型校验失败（详细原因：${g1_verifier} 环境运行 python scripts/check_g1_model.py）"
+  else
+    issue "G1 模型校验失败（${#g1_missing[@]} 个文件缺失或内容不符）"
+  fi
+else
+  issue "没有可用于加载校验 G1 模型的 Python 环境（需要 ${GMR_ENV} 或 ${PHMR_ENV} 里的 mujoco/numpy）"
+fi
+
+# ---------------------------------------------------------------- 6. 模型权重
+step "6/7 模型权重（不纳入 Git）"
 
 # PromptHMR 推理所需权重（相对 third_party/PromptHMR）
 PHMR_WEIGHTS=(
@@ -747,7 +827,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 6. 自检报告
-step "6/6 环境自检"
+step "7/7 环境自检"
 
 # 项目自身依赖
 if run_in_env_at "$GMR_ENV" "$GMR_DIR" -c "import numpy, scipy" >/dev/null 2>&1; then

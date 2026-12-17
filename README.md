@@ -55,6 +55,7 @@ video2robot/
 │   └── robot/partymimic_motion.py  # PKL -> PartyMimic NPZ, crop, validation
 ├── scripts/                # CLI scripts (run_pipeline, generate_video, extract_pose,
 │                           #  convert_to_robot, visualize, partymimic_player, verify_*)
+├── assets/g1/              # G1 MuJoCo model fetched by install.sh (pinned mjlab v1.6.0; only manifest.txt in Git)
 ├── configs/default.yaml    # Veo / pose / retargeting defaults
 ├── data/                   # example projects (large artifacts are git-ignored)
 ├── web/                    # FastAPI + viser Web UI
@@ -104,8 +105,10 @@ The first line runs with `--skip-deps --skip-models`, so it only touches code an
 once steps 1–3 are done.
 
 If you would rather not build the environments by hand, just run `./install.sh`: it defaults to
-`--pt-version 2.4` (Python 3.11 + torch 2.4.0+cu121), downloads only the missing weights and runs a
-self-check at the end. The script is idempotent, so re-run it after any `git pull`.
+`--pt-version 2.4` (Python 3.11 + torch 2.4.0+cu121), downloads only the missing weights and the pinned
+G1 MuJoCo model (into `assets/g1/`), and runs a self-check at the end — including a load test of the
+G1 model, so a missing model is reported at install time rather than after video inference. The script
+is idempotent, so re-run it after any `git pull`.
 
 ```bash
 ./install.sh --check                       # report only, never touches files; non-zero exit on problems
@@ -220,6 +223,14 @@ Required files (relative to `third_party/PromptHMR/`; `./install.sh --check` ver
 GMR additionally needs `third_party/GMR/assets/body_models/smplx/SMPLX_NEUTRAL.npz`; `install.sh`
 symlinks it to the directory above.
 
+The G1 MuJoCo model used by the PKL → NPZ conversion and the player is **bundled by `install.sh`**, not
+borrowed from another checkout: `assets/g1/g1.xml` plus the 35 STL meshes it references, pinned to
+**mjlab v1.6.0** (the exact model PartyMimic's `g1mj` robot trains with — same 29 DoF joint names/order
+and kinematics). Only files listed in `assets/g1/manifest.txt` are downloaded, each is checked against
+its SHA-256, and `scripts/check_g1_model.py` loads the model during installation. These model files are
+not tracked in Git. No PartyMimic checkout or virtual environment is required for conversion; the
+generated NPZ is validated with PartyMimic's native loader only when its environment happens to exist.
+
 ### 3.4 API keys (only for prompt → video)
 
 ```bash
@@ -240,7 +251,7 @@ Not needed if you always start from an existing MP4.
 | `PHMR_ENV` | `phmr` | conda environment for PromptHMR pose extraction |
 | `GMR_ENV` | `gmr` | conda environment for GMR retargeting |
 | `PARTYMIMIC_ROOT` | the `PartyMimic` directory next to this repository | path to a PartyMimic checkout; only the optional native-loader validation (`verify`, and the check after `generate`/`crop`) uses it. Override it if your checkout lives elsewhere; validation is skipped with a warning if it is not runnable. |
-| `PARTYMIMIC_G1_XML` | the 30-body G1 MJCF inside the PartyMimic environment | override the MuJoCo model used for forward kinematics (only needed if the automatic lookup fails) |
+| `PARTYMIMIC_G1_XML` | `assets/g1/g1.xml` (fetched by `install.sh`, pinned to mjlab v1.6.0) | optional override of the MuJoCo model used for forward kinematics; unset to use the project's own copy |
 | `SUPERMIMIC_ROOT` | — | only for the legacy `--format supermimic` output: a SuperMimic checkout. Nothing else uses it. |
 
 The default data root is the same directory PartyMimic uses as its dataset root, so a clip produced here is immediately addressable there by dance name.

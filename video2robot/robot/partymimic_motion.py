@@ -79,6 +79,8 @@ REQUIRED_KEYS = ("fps", "joint_names", "body_names", *POS_KEYS, *VEL_KEYS)
 PM_ROOT_ENV = "PARTYMIMIC_ROOT"
 MODEL_ENV = "PARTYMIMIC_G1_XML"
 DEFAULT_PM_ROOT = Path(__file__).resolve().parents[2].parent / "PartyMimic"   # sibling of this repository
+# Bundled, version-pinned G1 MJCF (fetched by install.sh from mjlab v1.6.0, see assets/g1/manifest.txt).
+DEFAULT_G1_XML = Path(__file__).resolve().parents[2] / "assets" / "g1" / "g1.xml"
 
 
 # --------------------------------------------------------------------------- paths
@@ -93,23 +95,24 @@ def partymimic_python() -> Path:
 
 
 def resolve_model_xml(override: str | os.PathLike | None = None) -> Path:
-    """MJCF used for forward kinematics: the 30-body G1 model PartyMimic's g1mj robot trains with
-    (mjlab asset inside the PartyMimic venv), falling back to the unitree_rl_mjlab copy."""
-    candidates: list[Path] = []
+    """MJCF used for forward kinematics.
+
+    By default this is the project's own pinned copy of the 30-body G1 model that PartyMimic's
+    ``g1mj`` robot trains with (mjlab v1.6.0), so no PartyMimic checkout or virtual environment is
+    needed.  ``--model-xml`` or ``$PARTYMIMIC_G1_XML`` optionally overrides it.
+    """
     if override:
-        candidates.append(Path(override))
+        path = Path(override).expanduser()
     elif os.environ.get(MODEL_ENV):
-        candidates.append(Path(os.environ[MODEL_ENV]))
+        path = Path(os.environ[MODEL_ENV]).expanduser()
     else:
-        venv_lib = partymimic_root() / ".venv" / "lib"
-        candidates += sorted(venv_lib.glob("python*/site-packages/mjlab/asset_zoo/robots/unitree_g1/xmls/g1.xml"))
-        candidates.append(
-            partymimic_root().parent / "unitree_rl_mjlab/src/assets/robots/unitree_g1/xmls/g1.xml"
+        path = DEFAULT_G1_XML
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"找不到 G1 MuJoCo 模型：{path}。请运行 ./install.sh 获取 assets/g1 资源，"
+            f"或设置 {MODEL_ENV} / 使用 --model-xml 覆盖。"
         )
-    for path in candidates:
-        if path.is_file():
-            return path.expanduser().resolve()
-    raise FileNotFoundError(f"找不到 G1 MuJoCo 模型，已尝试：{[str(p) for p in candidates]}（可设置 {MODEL_ENV}）")
+    return path.resolve()
 
 
 def load_g1_model(xml_path: str | os.PathLike | None = None):

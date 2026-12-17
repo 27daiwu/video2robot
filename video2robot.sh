@@ -323,6 +323,14 @@ cmd_generate() {
   echo "视频：$VIDEO"
   echo "项目：$PROJECT"
   cd "$REPO"
+
+  # 在启动耗时的 PromptHMR/GMR 流水线之前先确认 G1 模型可用（缺失时立即失败，不等到最后转换阶段）。
+  CURRENT_STEP="G1 模型预检"
+  if ! python -c 'from video2robot.robot import partymimic_motion as pm; pm.load_g1_model(); print("G1 模型：", pm.resolve_model_xml())'; then
+    echo "错误：G1 MuJoCo 模型缺失或无法加载；请先运行 ./install.sh（详见 README「G1 模型资源」）。" >&2
+    exit 1
+  fi
+
   CURRENT_STEP="PromptHMR → GMR 流水线"
   python scripts/run_pipeline.py --project "$PROJECT" --robot unitree_g1 --phmr-env "$PHMR_ENV" --gmr-env "$GMR_ENV"
 
